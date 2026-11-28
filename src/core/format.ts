@@ -75,7 +75,7 @@ export function contentText(c: any): string {
   return parts.filter(Boolean).join("\n")
 }
 
-const TAG_RE = /<(system-reminder|local-command-caveat|environment_context|user_instructions|permissions instructions)>[\s\S]*?<\/\1>/g
+const TAG_RE = /<(system-reminder|local-command-caveat|environment_context|user_instructions|permissions instructions|codex_internal_context)[^>]*>[\s\S]*?<\/\1>/g
 
 /** One-line label for a user prompt: slash commands, notifications and injected context cleaned up. */
 export function promptLabel(text: string, n = 90): string {

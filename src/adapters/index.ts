@@ -1,9 +1,15 @@
 import type { Adapter, AgentId, SessionRef } from "../core/session"
 import { claude } from "./claude"
+import { codex } from "./codex"
+import { opencode } from "./opencode"
+import { cursor } from "./cursor"
+import { antigravity } from "./antigravity"
+import { droid } from "./droid"
+import { goose } from "./goose"
 import { gemini } from "./gemini"
 import { pi } from "./pi"
 
-export const ADAPTERS: Adapter[] = [claude, pi, gemini]
+export const ADAPTERS: Adapter[] = [claude, codex, opencode, cursor, antigravity, gemini, pi, droid, goose]
 
 export function adapterFor(id: AgentId): Adapter {
   const a = ADAPTERS.find((x) => x.id === id)

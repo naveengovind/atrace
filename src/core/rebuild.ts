@@ -15,6 +15,8 @@ export class RebuildSession implements SessionHandle {
     readonly ref: SessionRef,
     private files: () => string[],
     private build: () => { root: Span; meta: SessionMeta },
+    /** for databases (WAL writes don't touch the main file's mtime): a cheap change token + its time */
+    private stamp?: () => { token: string; time: number },
   ) {
     this.root = new Span(`session:${ref.id}`, "session", ref.title, null)
     this.m = { title: ref.title, cwd: ref.cwd }
@@ -25,12 +27,12 @@ export class RebuildSession implements SessionHandle {
   }
 
   lastWrite() {
+    if (this.stamp) return this.stamp().time
     return Math.max(0, ...this.files().map(mtimeOf))
   }
 
   poll(): boolean {
-    const files = this.files()
-    const stamps = files.map((f) => `${f}:${mtimeOf(f)}`).join("|")
+    const stamps = this.stamp ? this.stamp().token : this.files().map((f) => `${f}:${mtimeOf(f)}`).join("|")
     if (stamps === this.stamps) return false
     try {
       const r = this.build()

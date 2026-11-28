@@ -137,6 +137,11 @@ export class TraceBuilder {
       // a meta preamble opened the turn; the real prompt labels it
       Object.assign(this.cur.attrs, { prompt: clip(text), origin: o.origin ?? null, meta: false })
       labelTurn(this.cur)
+      // injected context can be written long before the person types; the turn starts at the prompt
+      if (ts != null && this.cur.start != null && ts > this.cur.start && !this.cur.children.length) {
+        this.cur.start = ts
+        this.cur.end = Math.max(this.cur.end ?? ts, ts)
+      }
       return
     }
     const label = interrupt ? "interrupt" : o.meta ? "injected" : (o.origin ?? "message")
@@ -203,7 +208,7 @@ export class TraceBuilder {
     sp.open = true
     sp.attrs = { tool: name, input, llm: o.llmId, ...o.attrs }
     const llm = o.llmId ? this.llms.get(o.llmId) : undefined
-    if (llm) llm.attrs.calls.push(name)
+    if (llm && !o.server) llm.attrs.calls.push(name) // server tools run inside the model call
     if (o.server && llm) llm.add(sp)
     else this.container(ts).add(sp)
     this.tools.set(id, sp)
