@@ -98,6 +98,7 @@ export function promptLabel(text: string, n = 90): string {
 /** Canonical tool category, so stats and icons line up across agents' naming. */
 export function toolCategory(name: string): string {
   const n = name.toLowerCase().replace(/^mcp__\w+?__/, "")
+  if (/todo|^plan$|update_plan|plan_?mode/.test(n)) return "plan"
   if (/(^|_)(bash|shell|exec|run_terminal|terminal|command|run_shell|local_shell|execute)/.test(n)) return "shell"
   if (/(read|view|open_file|cat|get_file)/.test(n) && !/thread|ready/.test(n)) return "read"
   if (/(edit|write|patch|replace|str_replace|create_file|apply|multiedit|search_replace)/.test(n)) return "edit"

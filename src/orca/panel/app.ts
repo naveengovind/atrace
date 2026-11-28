@@ -449,7 +449,11 @@ function renderHeader() {
   const m = t?.meta
   const st = t?.stats
   const summary = st
-    ? `${plural(st.llm, "model call")} and ${plural(st.tool, "tool call")}${st.agent ? `, ${plural(st.agent, "subagent")}` : ""} over ${dur(t.root.dur) || "—"}. ${num(st.tokIn)} tokens in, ${num(st.tokOut)} out${st.errors ? `. ${plural(st.errors, "failure")}` : ""}.`
+    ? [
+        `${plural(st.llm, "model call")} and ${plural(st.tool, "tool call")}${st.agent ? `, ${plural(st.agent, "subagent")}` : ""}${t.root.dur ? ` over ${dur(t.root.dur)}` : ""}`,
+        st.tokIn || st.tokOut ? `${num(st.tokIn)} tokens in, ${num(st.tokOut)} out` : "",
+        st.errors ? plural(st.errors, "failure") : "",
+      ].filter(Boolean).join(". ") + "."
     : ""
   const strip = t?.turns?.length > 1 ? turnStrip(t.turns) : null
   const agentChips = S.follow && S.wsAgents.length > 1
@@ -476,7 +480,7 @@ function renderHeader() {
             `Quick hooks (${st?.quickHooks ?? 0})`)
         : null),
     strip,
-    m?.notes?.length ? h("p", { class: "caveat" }, m.notes.join(". ").replace(/\.\./g, ".")) : null,
+    m?.notes?.length ? h("p", { class: "caveat" }, m.notes.map((x: string) => x.charAt(0).toUpperCase() + x.slice(1).replace(/\.$/, "")).join(". ") + ".") : null,
     S.loading ? h("p", { class: "hint" }, S.loading) : null,
     S.error ? h("p", { class: "hint bad" }, S.error) : null)
 }

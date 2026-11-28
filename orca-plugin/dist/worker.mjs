@@ -119,6 +119,8 @@ function promptLabel(text, n = 90) {
 }
 function toolCategory(name) {
   const n = name.toLowerCase().replace(/^mcp__\w+?__/, "");
+  if (/todo|^plan$|update_plan|plan_?mode/.test(n))
+    return "plan";
   if (/(^|_)(bash|shell|exec|run_terminal|terminal|command|run_shell|local_shell|execute)/.test(n))
     return "shell";
   if (/(read|view|open_file|cat|get_file)/.test(n) && !/thread|ready/.test(n))
