@@ -18,7 +18,7 @@ F, FB, FF = ImageFont.truetype(reg, SZ), ImageFont.truetype(bold, SZ), ImageFont
 CW, CH = 9, 19
 for path in sys.argv[1:]:
     fr = json.load(open(path))
-    img = Image.new("RGB", (fr["cols"] * CW, fr["rows"] * CH), "#0f111a")
+    img = Image.new("RGB", (fr["cols"] * CW, fr["rows"] * CH), os.environ.get("BG", "#0f111a"))  # the terminal behind transparent cells
     d = ImageDraw.Draw(img)
     for y, spans in enumerate(fr["lines"]):
         x = 0

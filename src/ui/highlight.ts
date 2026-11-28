@@ -3,6 +3,7 @@
  * highlight.js grammars via lowlight → HAST → OpenTUI StyledText. Also splits heredocs out of shell
  * commands so an embedded script is highlighted as its own language.
  */
+import { SYN, themeEpoch } from "./theme"
 import { createLowlight, common } from "lowlight"
 import { hastToStyledText, type StyledText, type SyntaxStyle } from "@opentui/core"
 
@@ -25,7 +26,7 @@ function normalize(node: any): any {
 const cache = new Map<string, StyledText>()
 export function highlight(code: string, lang: string, style: SyntaxStyle): StyledText | null {
   if (!LANGS.has(lang)) return null
-  const key = lang + "\0" + code
+  const key = themeEpoch() + "\0" + lang + "\0" + code // colors change with the terminal's theme
   const hit = cache.get(key)
   if (hit) return hit
   try {
@@ -38,17 +39,20 @@ export function highlight(code: string, lang: string, style: SyntaxStyle): Style
   }
 }
 
-/** highlight.js class → color, merged into the app's SyntaxStyle. */
-export const HLJS_STYLES: Record<string, [string, { bold?: boolean; italic?: boolean; underline?: boolean }?]> = {
-  "hljs-keyword": ["#c4b5fd"], "hljs-built_in": ["#93c5fd"], "hljs-type": ["#fcd34d"], "hljs-literal": ["#fdba74"],
-  "hljs-number": ["#fdba74"], "hljs-string": ["#a5d6a7"], "hljs-regexp": ["#f9a8d4"], "hljs-subst": ["#e4e4e7"],
-  "hljs-symbol": ["#fdba74"], "hljs-variable": ["#fde68a"], "hljs-template-variable": ["#fde68a"], "hljs-params": ["#fde68a"],
-  "hljs-title": ["#93c5fd"], "function_": ["#93c5fd"], "class_": ["#fcd34d"], "hljs-comment": ["#71717a", { italic: true }],
-  "hljs-doctag": ["#a1a1aa"], "hljs-meta": ["#a1a1aa"], "hljs-attr": ["#fcd34d"], "hljs-attribute": ["#fcd34d"],
-  "hljs-name": ["#f9a8d4"], "hljs-tag": ["#a1a1aa"], "hljs-selector-tag": ["#c4b5fd"], "hljs-selector-class": ["#fcd34d"],
-  "hljs-selector-id": ["#93c5fd"], "hljs-property": ["#e4e4e7"], "hljs-operator": ["#a1a1aa"], "hljs-punctuation": ["#a1a1aa"],
-  "hljs-section": ["#fafafa", { bold: true }], "hljs-bullet": ["#a1a1aa"], "hljs-quote": ["#a1a1aa", { italic: true }],
-  "hljs-emphasis": ["#e4e4e7", { italic: true }], "hljs-strong": ["#fafafa", { bold: true }], "hljs-link": ["#93c5fd", { underline: true }],
-  "hljs-addition": ["#4ade80"], "hljs-deletion": ["#f87171"], "hljs-code": ["#a5d6a7"], "hljs-char.escape_": ["#f9a8d4"],
-  "hljs-meta-keyword": ["#c4b5fd"], "hljs-meta-string": ["#a5d6a7"],
+/** highlight.js class → color (from the terminal-derived palette), merged into the app's SyntaxStyle. */
+export function hljsStyles(): Record<string, [string, { bold?: boolean; italic?: boolean; underline?: boolean }?]> {
+  const c = SYN
+  return {
+    "hljs-keyword": [c.keyword], "hljs-built_in": [c.func], "hljs-type": [c.type], "hljs-literal": [c.number],
+    "hljs-number": [c.number], "hljs-string": [c.string], "hljs-regexp": [c.escape], "hljs-subst": [c.default],
+    "hljs-symbol": [c.number], "hljs-variable": [c.param], "hljs-template-variable": [c.param], "hljs-params": [c.param],
+    "hljs-title": [c.func], "function_": [c.func], "class_": [c.type], "hljs-comment": [c.comment, { italic: true }],
+    "hljs-doctag": [c.comment], "hljs-meta": [c.operator], "hljs-attr": [c.attr], "hljs-attribute": [c.attr],
+    "hljs-name": [c.tag], "hljs-tag": [c.operator], "hljs-selector-tag": [c.keyword], "hljs-selector-class": [c.type],
+    "hljs-selector-id": [c.func], "hljs-property": [c.default], "hljs-operator": [c.operator], "hljs-punctuation": [c.operator],
+    "hljs-section": [c.heading, { bold: true }], "hljs-bullet": [c.operator], "hljs-quote": [c.comment, { italic: true }],
+    "hljs-emphasis": [c.default, { italic: true }], "hljs-strong": [c.heading, { bold: true }], "hljs-link": [c.link, { underline: true }],
+    "hljs-addition": [c.added], "hljs-deletion": [c.removed], "hljs-code": [c.string], "hljs-char.escape_": [c.escape],
+    "hljs-meta-keyword": [c.keyword], "hljs-meta-string": [c.string],
+  }
 }

@@ -9,38 +9,43 @@ import type { Block, Section, Tone } from "../view/spec"
 import { blockText } from "../view/text"
 import { detailHeader, type DetailTab } from "./detail"
 import { LineView, fit } from "./lines"
-import { HLJS_STYLES, highlight } from "./highlight"
-import { T, TYPE } from "./theme"
+import { hljsStyles, highlight } from "./highlight"
+import { SYN, T, themeEpoch, TYPE } from "./theme"
 
-let cachedStyle: SyntaxStyle | null = null
+let cachedStyle: { epoch: number; style: SyntaxStyle } | null = null
+/** Tree-sitter + highlight.js colors from the terminal-derived palette (rebuilt when the theme changes). */
 function useSyntax(): SyntaxStyle {
   const r = useRenderer()
-  if (!cachedStyle) {
+  if (!cachedStyle || cachedStyle.epoch !== themeEpoch()) {
     const c = (hex: string, extra: Record<string, boolean> = {}) => ({ fg: RGBA.fromHex(hex), ...extra })
-    cachedStyle = SyntaxStyle.fromStyles(
-      {
-        default: c("#d4d4d8"),
-        keyword: c("#c4b5fd"), "keyword.return": c("#c4b5fd"), "keyword.function": c("#c4b5fd"), "keyword.import": c("#c4b5fd"),
-        string: c("#a5d6a7"), "string.special": c("#a5d6a7"), character: c("#a5d6a7"),
-        number: c("#fdba74"), boolean: c("#fdba74"), constant: c("#fdba74"), "constant.builtin": c("#fdba74"),
-        comment: c("#71717a", { italic: true }),
-        function: c("#93c5fd"), "function.call": c("#93c5fd"), "function.method": c("#93c5fd"), "function.method.call": c("#93c5fd"), constructor: c("#fcd34d"),
-        type: c("#fcd34d"), "type.builtin": c("#fcd34d"),
-        variable: c("#e4e4e7"), "variable.member": c("#e4e4e7"), "variable.parameter": c("#fde68a"), property: c("#e4e4e7"),
-        operator: c("#a1a1aa"), punctuation: c("#a1a1aa"), "punctuation.bracket": c("#a1a1aa"), "punctuation.delimiter": c("#a1a1aa"),
-        tag: c("#f9a8d4"), attribute: c("#fcd34d"),
-        "markup.heading": c("#fafafa", { bold: true }), "markup.heading.1": c("#fafafa", { bold: true }), "markup.heading.2": c("#fafafa", { bold: true }),
-        "markup.heading.3": c("#e4e4e7", { bold: true }), "markup.heading.4": c("#e4e4e7", { bold: true }), "markup.heading.5": c("#e4e4e7", { bold: true }), "markup.heading.6": c("#e4e4e7", { bold: true }),
-        "markup.strong": c("#fafafa", { bold: true }), "markup.italic": c("#e4e4e7", { italic: true }), "markup.strikethrough": c("#71717a"),
-        "markup.raw": c("#a5d6a7"), "markup.raw.block": c("#d4d4d8"), "markup.link": c("#93c5fd", { underline: true }), "markup.link.url": c("#93c5fd", { underline: true }),
-        "markup.link.label": c("#93c5fd"), "markup.list": c("#a1a1aa"), "markup.quote": c("#a1a1aa", { italic: true }),
-        "punctuation.special": c("#71717a"), conceal: c("#52525b"),
-        ...Object.fromEntries(Object.entries(HLJS_STYLES).map(([k, [hex, extra]]) => [k, c(hex, (extra ?? {}) as Record<string, boolean>)])),
-      },
-      r.nativeScene!,
-    )
+    const S = SYN
+    cachedStyle = {
+      epoch: themeEpoch(),
+      style: SyntaxStyle.fromStyles(
+        {
+          default: c(S.default),
+          keyword: c(S.keyword), "keyword.return": c(S.keyword), "keyword.function": c(S.keyword), "keyword.import": c(S.keyword),
+          string: c(S.string), "string.special": c(S.string), character: c(S.string),
+          number: c(S.number), boolean: c(S.number), constant: c(S.number), "constant.builtin": c(S.number),
+          comment: c(S.comment, { italic: true }),
+          function: c(S.func), "function.call": c(S.func), "function.method": c(S.func), "function.method.call": c(S.func), constructor: c(S.type),
+          type: c(S.type), "type.builtin": c(S.type),
+          variable: c(S.variable), "variable.member": c(S.variable), "variable.parameter": c(S.param), property: c(S.variable),
+          operator: c(S.operator), punctuation: c(S.operator), "punctuation.bracket": c(S.operator), "punctuation.delimiter": c(S.operator),
+          tag: c(S.tag), attribute: c(S.attr),
+          "markup.heading": c(S.heading, { bold: true }), "markup.heading.1": c(S.heading, { bold: true }), "markup.heading.2": c(S.heading, { bold: true }),
+          "markup.heading.3": c(S.heading, { bold: true }), "markup.heading.4": c(S.heading, { bold: true }), "markup.heading.5": c(S.heading, { bold: true }), "markup.heading.6": c(S.heading, { bold: true }),
+          "markup.strong": c(S.heading, { bold: true }), "markup.italic": c(S.default, { italic: true }), "markup.strikethrough": c(S.comment),
+          "markup.raw": c(S.string), "markup.raw.block": c(S.default), "markup.link": c(S.link, { underline: true }), "markup.link.url": c(S.link, { underline: true }),
+          "markup.link.label": c(S.link), "markup.list": c(S.operator), "markup.quote": c(S.comment, { italic: true }),
+          "punctuation.special": c(S.comment), conceal: c(S.comment),
+          ...Object.fromEntries(Object.entries(hljsStyles()).map(([k, [hex, extra]]) => [k, c(hex, (extra ?? {}) as Record<string, boolean>)])),
+        },
+        r.nativeScene!,
+      ),
+    }
   }
-  return cachedStyle
+  return cachedStyle.style
 }
 
 
@@ -114,9 +119,9 @@ function BlockView({ b, first, style, width, imageProtocol, assets }: BlockProps
         <box backgroundColor={T.code}>
           <diff
             diff={b.patch} view="unified" filetype={filetypeOf(b.path, b.lang)} syntaxStyle={style} showLineNumbers={b.lineNumbers} wrapMode="none"
-            fg={T.text} lineNumberFg={T.ghost} addedBg="#0b2a17" removedBg="#2e0f0f" addedContentBg="#0b2a17" removedContentBg="#2e0f0f"
+            fg={T.text} lineNumberFg={T.ghost} addedBg={T.addedBg} removedBg={T.removedBg} addedContentBg={T.addedBg} removedContentBg={T.removedBg}
             contextBg={T.code} contextContentBg={T.code} addedSignColor={T.ok} removedSignColor={T.error}
-            addedLineNumberBg="#0b2a17" removedLineNumberBg="#2e0f0f"
+            addedLineNumberBg={T.addedBg} removedLineNumberBg={T.removedBg}
           />
         </box>
       )
@@ -244,7 +249,7 @@ function SectionView({ s: sec, style, width, imageProtocol, assets }: { s: Secti
   const bad = sec.tone === "bad"
   return (
     <box
-      border borderStyle="rounded" borderColor={bad ? "#7f1d1d" : T.border}
+      border borderStyle="rounded" borderColor={bad ? T.errorBorder : T.border}
       title={` ${sec.title}${sec.note ? ` · ${sec.note}` : ""} `} titleAlignment="left" titleColor={bad ? T.error : T.text}
       flexDirection="column" paddingLeft={1} paddingRight={1} marginBottom={1} flexShrink={0} gap={0}
     >

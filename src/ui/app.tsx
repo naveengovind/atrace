@@ -16,7 +16,7 @@ import { shownAs } from "../view/tree"
 import { buildRun } from "../view/rows"
 import { isLive, LIVE_WINDOW_S, matches } from "../view/list"
 import { axis, buildRows, hasKids, laneHeader, rowLines, type TreeState, type ViewMode } from "./tree"
-import { SOLID, T, TYPE } from "./theme"
+import { applyPalette, isSolidBackground, onThemeChange, T, themeEpoch, TYPE } from "./theme"
 
 
 function stamp(ts: number): string {
@@ -610,7 +610,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   ]
   if (zoomStack.length) crumbs.push({ t: "  ›  ", fg: T.ghost }, { t: oneLine(zoom.name, 40), fg: T.agent })
   const chips: Line = []
-  if (liveNow) chips.push({ t: " ● LIVE ", fg: T.live, bg: "#052e16", b: true }, { t: " " })
+  if (liveNow) chips.push({ t: " ● LIVE ", fg: T.live, bg: T.liveBg, b: true }, { t: " " })
   if (follow) chips.push({ t: " FOLLOW ", fg: T.warn, bg: T.warnBg, b: true }, { t: " " })
   lines.push(spread(crumbs, chips, W))
   // the run header comes from the shared RunSpec (for the zoomed span), the same sentence every surface shows
@@ -619,7 +619,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   if (run.branch) env.push({ t: `   ${run.branch}`, fg: T.faint })
   if (meta.version) env.push({ t: `   ${meta.version}`, fg: T.faint })
   lines.push(env)
-  if (run.notes.length) lines.push([{ t: " ⚠ ", fg: T.warn }, { t: run.notes.join(". ") + ".", fg: "#a16207" }])
+  if (run.notes.length) lines.push([{ t: " ⚠ ", fg: T.warn }, { t: run.notes.join(". ") + ".", fg: T.warnText }])
 
   // tree panel (plain styled lines)
   const tree: Line[] = []
@@ -649,7 +649,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   }
 
   let footer: Line
-  if (typing) footer = [{ t: " search ", fg: SOLID.bg, bg: T.accent, b: true }, { t: " " + query + "▏", fg: T.bright }, { t: "    enter to search · esc to cancel", fg: T.faint }]
+  if (typing) footer = [{ t: " search ", fg: T.dark ? "#000000" : "#ffffff", bg: T.accent, b: true }, { t: " " + query + "▏", fg: T.bright }, { t: "    enter to search · esc to cancel", fg: T.faint }]
   else if (flash) footer = [{ t: " " + flash, fg: T.accent }]
   else if (stats) footer = keys([["j/k", "scroll"], ["esc", "close"]])
   else if (focus === "detail" || maxed) footer = keys([["j/k", "scroll"], ["space", "page"], ["g/G", "top/end"], ["v", "preview/json"], ["p", "open images"], ["i", "image mode"], ["tab", "back to tree"]])
@@ -675,7 +675,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   const dH = wide || maxed ? detailH : detailH - 1
   const detailEl = sel ? (
     <DetailView
-      sp={sel} sig={spanSig(sel)} now={now} width={detailW} height={dH} tab={tab} full={maxed}
+      sp={sel} sig={`${spanSig(sel)}|${themeEpoch()}`} now={now} width={detailW} height={dH} tab={tab} full={maxed}
       focused={focus === "detail" || maxed} imageProtocol={imageProtocol} scrollRef={scrollRef}
     />
   ) : (
@@ -780,6 +780,9 @@ function statsLines(root: Span, W: number): Line[] {
 type View = { kind: "picker" } | { kind: "loading"; ref: SessionRef } | { kind: "trace"; handle: SessionHandle } | { kind: "error"; msg: string }
 
 function App({ initial, follow, only }: { initial?: SessionRef; follow: boolean; only?: AgentId[] }) {
+  // redraw everything when the terminal's colors change (light ⇄ dark)
+  const [, setThemeVersion] = useState(0)
+  useEffect(() => onThemeChange(() => setThemeVersion((v) => v + 1)), [])
   const renderer = useRenderer()
   const { width: W, height: H } = useTerminalDimensions()
   const [sessions, setSessions] = useState<SessionRef[]>([])
@@ -845,6 +848,15 @@ function App({ initial, follow, only }: { initial?: SessionRef; follow: boolean;
 
 export async function runApp(opts: { initial?: SessionRef; follow: boolean; only?: AgentId[] }) {
   const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, backgroundColor: T.bg, targetFps: 30 })
+  // colors come from the terminal: ask for its foreground, background and ANSI palette before the first frame,
+  // and again when it switches between light and dark
+  const detect = async () => {
+    if (isSolidBackground()) return
+    const colors = await renderer.getPalette({ timeout: 350, size: 16 }).catch(() => null)
+    applyPalette(colors, renderer.themeMode)
+  }
+  await detect()
+  renderer.on("theme_mode", () => void detect())
   createRoot(renderer).render(<App {...opts} />)
 }
 

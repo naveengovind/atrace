@@ -10,6 +10,11 @@ import { writeFileSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { App } from "../src/ui/app"
 import { discoverAll } from "../src/adapters"
+import { applyPalette } from "../src/ui/theme"
+import { readFileSync } from "node:fs"
+
+// PALETTE=file.json: render with a terminal's reported colors ({ colors: { defaultForeground, defaultBackground, palette } })
+if (process.env.PALETTE) applyPalette(JSON.parse(readFileSync(process.env.PALETTE, "utf8")).colors)
 
 const origErr = console.error
 console.error = (...a: any[]) => { if (!String(a[0]).includes("not wrapped in act")) origErr(...a) }
