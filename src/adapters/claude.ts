@@ -114,7 +114,8 @@ class ClaudeTranscript {
     const req = d.requestRef ? this.apiReq.get(d.requestRef) : undefined
     const content = typeof msg.content === "string" ? [{ type: "text", text: msg.content }] : (msg.content ?? [])
     const sp = this.b.llm(id, ts, {
-      start: req?.[0] ?? undefined,
+      // <synthetic> messages are generated locally (errors, "no response"), not model calls
+      start: req?.[0] ?? (msg.model === "<synthetic>" ? ts ?? undefined : undefined),
       model: msg.model,
       usage: claudeUsage(msg.usage),
       stopReason: msg.stop_reason ?? undefined,

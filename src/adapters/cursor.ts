@@ -32,6 +32,9 @@ interface JsonTool {
   error?: boolean
 }
 
+/** Cursor stores epoch milliseconds; anything smaller is a duration or junk, not a time. */
+const ms = (v: number | undefined) => (v != null && v > 1e12 && v < 1e13 ? v / 1000 : null)
+
 function decodeMeta(db: any): any {
   const row = db.query("select value from meta where key = '0'").get() as any
   if (!row) return {}
@@ -87,6 +90,7 @@ function build(storePath: string, ref: SessionRef, flat: boolean, depth = 0): { 
     if (!turns.length && pbAll(rootFs, 2).length) notes.push("legacy (2025) Cursor store layout: not supported yet")
     let anyTiming = false
     let llmN = 0
+    const linkedKids = new Set<string>()
     for (const tv of turns) {
       const turnFs = pbTry(refBlob(tv))
       const agentTurn = pbTry(pbBytes(turnFs, 1))
@@ -96,7 +100,7 @@ function build(storePath: string, ref: SessionRef, flat: boolean, depth = 0): { 
         continue
       }
       const um = pbTry(refBlob(pbBytes(agentTurn, 1)))
-      const userStart = parseTs(pbNum(um, 25))
+      const userStart = ms(pbNum(um, 25))
       const text = (pbStr(um, 1) ?? "").replace(/<\/?user_query>/g, "").trim()
       b.prompt(userStart, text || "(prompt)", { forceNewTurn: true, id: pbStr(agentTurn, 3) })
       let lastInput = userStart
@@ -105,6 +109,7 @@ function build(storePath: string, ref: SessionRef, flat: boolean, depth = 0): { 
       let toolsMaxEnd: number | null = null
       const newLlm = (start: number | null) => {
         cur = b.llm(`${b.root.id}:llm:${++llmN}`, start, { start: start ?? undefined, model })
+        if (start == null) cur.start = null
         cur.attrs.timing = "inferred"
         return cur
       }
@@ -114,28 +119,32 @@ function build(storePath: string, ref: SessionRef, flat: boolean, depth = 0): { 
         const think = pbTry(pbBytes(st, 3))
         const call = pbTry(pbBytes(st, 2))
         if (asst || think) {
-          const s = parseTs(pbNum(asst ?? think, asst ? 2 : 3))
-          const e = parseTs(pbNum(asst ?? think, asst ? 3 : 4))
+          const s = ms(pbNum(asst ?? think, asst ? 2 : 3))
+          const e = ms(pbNum(asst ?? think, asst ? 3 : 4))
           if (s != null) anyTiming = true
           if (!cur || prevWasTool) {
             lastInput = toolsMaxEnd ?? lastInput
-            newLlm(lastInput)
+            // no recorded prompt time: start at this step rather than the previous turn's end
+            newLlm(lastInput ?? s)
           }
           b.llm(cur!.id, e ?? s, asst ? { text: pbStr(asst, 1) } : { thinking: pbStr(think, 1) })
+          if (e ?? s) cur!.attrs.textEnd = Math.max(cur!.attrs.textEnd ?? 0, (e ?? s)!)
           if (think && pbNum(think, 2)) cur!.attrs.thinkingMs = (cur!.attrs.thinkingMs ?? 0) + pbNum(think, 2)!
           prevWasTool = false
         } else if (call) {
-          const s = parseTs(pbNum(call, 59))
-          const e = parseTs(pbNum(call, 60))
+          const s = ms(pbNum(call, 59))
+          const e = ms(pbNum(call, 60))
           if (s != null) anyTiming = true
           // a tool that starts after every earlier tool finished means a new model round-trip
           const sequential = prevWasTool && s != null && toolsMaxEnd != null && s >= toolsMaxEnd
           if (!cur || sequential) {
             lastInput = toolsMaxEnd ?? lastInput
-            newLlm(lastInput)
+            newLlm(lastInput ?? s)
           }
           const c0 = cur as Span | null
-          if (s != null && c0 && (c0.end == null || c0.end > s || !prevWasTool)) b.llm(c0.id, s)
+          // the call ends when it emits the tool; if the tool only started much later, that gap was an approval wait
+          const textEnd = c0?.attrs.textEnd as number | undefined
+          if (s != null && c0 && !prevWasTool && (textEnd == null || s - textEnd < 30)) b.llm(c0.id, s)
           const typeField = call.find((x) => x.w === 2 && x.f < 57)
           const kind = typeField ? TOOL_TYPES[typeField.f] ?? `tool#${typeField.f}` : "tool"
           const inner = pbTry(typeField?.v as Uint8Array)
@@ -153,6 +162,7 @@ function build(storePath: string, ref: SessionRef, flat: boolean, depth = 0): { 
           if (kind === "Task") {
             const childId = pbStr(pbTry(pbBytes(resultPb, 1)), 2)
             const childStore = childId ? join(dirname(dirname(storePath)), childId, "store.db") : null
+            if (childId) linkedKids.add(childId)
             if (childStore && existsSync(childStore) && depth < 4) {
               try {
                 const child = build(childStore, ref, true, depth + 1)
@@ -168,6 +178,30 @@ function build(storePath: string, ref: SessionRef, flat: boolean, depth = 0): { 
         }
       }
       b.turnEnd(toolsMaxEnd ?? b.lastTs)
+    }
+    // subagents whose Task result didn't name them: find sibling stores that point back at this agent
+    if (meta.agentId && depth < 4) {
+      const dir = dirname(dirname(storePath))
+      for (const kid of readdirSync(dir)) {
+        if (kid === meta.agentId || linkedKids.has(kid)) continue
+        const km = safeJson((() => { try { return readFileSync(join(dir, kid, "meta.json"), "utf8") } catch { return "" } })())
+        const ks = join(dir, kid, "store.db")
+        if (!km?.isSubagent || !existsSync(ks)) continue
+        let info: any
+        try {
+          const kdb = openReadonly(ks)
+          try { info = decodeMeta(kdb).subagentInfo } finally { kdb.close() }
+        } catch { continue }
+        if (info?.parentAgentId !== meta.agentId) continue
+        try {
+          const child = build(ks, ref, true, depth + 1)
+          child.root.start = child.root.subtreeStart()
+          child.root.end = child.root.subtreeEnd()
+          child.root.attrs.agentType = info.typeName ?? "subagent"
+          const host = (info.toolCallId && b.tools.get(info.toolCallId)) || b.root
+          linkChild(host, child.root, `${info.typeName ?? "subagent"} · ${oneLine(km.title ?? kid, 60)}`)
+        } catch {}
+      }
     }
     if (!anyTiming && turns.length) notes.push("this Cursor build recorded no per-step timestamps: structure only, no timeline")
     else notes.push("LLM call boundaries are inferred from step order; Cursor does not record per-call tokens")
@@ -200,7 +234,17 @@ export const cursor: Adapter = {
         try {
           m = JSON.parse(readFileSync(join(dir, "meta.json"), "utf8"))
         } catch {}
-        if (m.isSubagent) continue
+        let tag = ""
+        if (m.isSubagent) {
+          // nested under its parent unless that parent has no local transcript
+          let parent: string | undefined
+          try {
+            const db = openReadonly(store)
+            try { parent = decodeMeta(db).subagentInfo?.parentAgentId } finally { db.close() }
+          } catch {}
+          if (parent && existsSync(join(ROOT, h, parent, "store.db"))) continue
+          tag = "[subagent] "
+        }
         const size = (() => {
           try {
             return statSync(store).size + (existsSync(store + "-wal") ? statSync(store + "-wal").size : 0)
@@ -209,7 +253,7 @@ export const cursor: Adapter = {
           }
         })()
         const updated = Math.max(mtimeOf(store), mtimeOf(store + "-wal"), (m.updatedAtMs ?? 0) / 1000)
-        out.push({ agent: "cursor", id: a, title: m.title && m.title !== "New Agent" ? m.title : "(untitled)", cwd: m.cwd ?? "", updated, size, loc: { store } })
+        out.push({ agent: "cursor", id: a, title: tag + (m.title && m.title !== "New Agent" ? m.title : "(untitled)"), cwd: m.cwd ?? "", updated, size, loc: { store } })
       }
     }
     return out

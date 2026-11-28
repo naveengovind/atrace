@@ -73,6 +73,7 @@ function build(ref: SessionRef) {
       for (const i of idxs) gen.set(i, info)
     }
     let model: string | undefined
+    const usedGen = new Set<object>()
     const steps = db.query("select idx, step_type, status, metadata, step_payload from steps order by idx").all() as any[]
     for (const s of steps) {
       const md = pbTry(s.metadata)
@@ -91,10 +92,12 @@ function build(ref: SessionRef) {
         }
         case 15: {
           const g = gen.get(s.idx)
+          // one generator row can cover several planner steps; count its tokens once
+          const usage = g && !usedGen.has(g) ? (usedGen.add(g), g.usage) : undefined
           model = g?.model ?? model
           const id = `step:${s.idx}`
           b.llm(id, g?.end ?? completed ?? created, {
-            start: g?.start ?? created, model: g?.model ?? model, usage: g?.usage,
+            start: g?.start ?? created, model: g?.model ?? model, usage,
             text: pbStr(p, 1) || undefined, thinking: pbStr(p, 3) || undefined, stopReason: pbNum(p, 12) != null ? String(pbNum(p, 12)) : undefined,
           })
           for (const tc of pbAll(p, 7)) {

@@ -256,7 +256,11 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   const now = liveNow ? Date.now() / 1000 : null
   const maxTurn = useMemo(() => {
     let m = 0.001
-    for (const c of root.children) if (c.kind === "turn") m = Math.max(m, (c.subtreeEnd() ?? 0) - (c.subtreeStart() ?? 0))
+    for (const c of root.children) {
+      if (c.kind !== "turn") continue
+      const s0 = c.subtreeStart(), e0 = c.subtreeEnd()
+      if (s0 != null && e0 != null) m = Math.max(m, e0 - s0)
+    }
     return m
   }, [version, root])
 

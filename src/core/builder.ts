@@ -80,6 +80,11 @@ export class TraceBuilder {
   container(ts: number | null): Span {
     if (this.flat) return this.root
     if (!this.cur) this.newTurn(ts, "(continued)", { meta: true })
+    else if (this.curClosed || this.idle()) {
+      // activity long after a finished turn with no new prompt (e.g. a resumed session continuing on its own)
+      const end = this.cur.subtreeEnd()
+      if (ts != null && end != null && ts - end > TURN_GRACE_S) this.newTurn(ts, "(resumed without a new prompt)", { meta: true, origin: "resume" })
+    }
     return this.cur!
   }
 
@@ -87,10 +92,11 @@ export class TraceBuilder {
   openContainer(ts: number | null): Span {
     if (this.flat) return this.root
     if (!this.cur) return this.root
-    if (!this.curClosed) return this.cur
     const end = this.cur.subtreeEnd()
-    if (ts != null && end != null && ts - end <= TURN_GRACE_S) return this.cur
-    return this.root
+    const stale = ts != null && end != null && ts - end > TURN_GRACE_S
+    // a running turn keeps its records; a finished (or idle, never-closed) turn only within the grace window
+    if (!this.curClosed && !(stale && this.idle())) return this.cur
+    return stale ? this.root : this.cur
   }
 
   private newTurn(ts: number | null, text: string, o: PromptOpts): Span {
@@ -102,6 +108,15 @@ export class TraceBuilder {
     this.cur = t
     this.curClosed = false
     return t
+  }
+
+  /** Nothing in the current turn is running and it has been quiet past the grace window (e.g. quit, then resumed). */
+  private stale(ts: number | null): boolean {
+    if (!this.cur || ts == null) return false
+    const end = this.cur.subtreeEnd()
+    if (end == null || ts - end <= TURN_GRACE_S) return false
+    for (const x of this.cur.walk()) if (x.open) return false
+    return true
   }
 
   /** Has the current turn's agent loop finished (last LLM call requested no tools, none running)? */
@@ -125,7 +140,7 @@ export class TraceBuilder {
       return
     }
     const interrupt = text.startsWith("[Request interrupted")
-    if (!interrupt && (o.forceNewTurn || !this.cur || this.curClosed || this.idle())) {
+    if (!interrupt && (o.forceNewTurn || !this.cur || this.curClosed || this.idle() || this.stale(ts))) {
       this.newTurn(ts, text, o)
       return
     }

@@ -263,6 +263,7 @@ class Rollout {
 }
 
 interface ThreadRow {
+  created?: number
   id: string
   path: string
   title: string
@@ -285,17 +286,21 @@ function threadIndex(): Map<string, ThreadRow> {
         if (d?.id && d.thread_name) titles.set(d.id, d.thread_name)
       }
     } catch {}
-    const rows = db.query("select id, rollout_path, updated_at_ms, cwd, title, first_user_message, model, source from threads").all() as any[]
+    const rows = db.query("select id, rollout_path, created_at_ms, updated_at_ms, cwd, title, first_user_message, model, source from threads").all() as any[]
     for (const r of rows) {
       const path = resolveRollout(r.rollout_path)
       if (!path) continue
       let parent: string | undefined
       const src = safeJson(r.source ?? "") ?? r.source
-      if (src && typeof src === "object" && src.subagent) parent = src.subagent?.thread_spawn?.parent_thread_id ?? "?"
+      let kindTag = ""
+      if (src && typeof src === "object" && src.subagent) {
+        parent = src.subagent?.thread_spawn?.parent_thread_id
+        if (!parent) kindTag = `[${typeof src.subagent === "string" ? src.subagent : (src.subagent.other ?? "subagent")}] `
+      }
       const first = String(r.first_user_message ?? "")
       m.set(r.id, {
-        id: r.id, path, cwd: r.cwd ?? "", updated: (r.updated_at_ms ?? 0) / 1000, model: r.model ?? undefined, parent,
-        title: titles.get(r.id) || (r.title && !String(r.title).startsWith("Generate a concise thread title") ? r.title : "") || oneLine(first, 120),
+        id: r.id, path, cwd: r.cwd ?? "", updated: (r.updated_at_ms ?? 0) / 1000, created: (r.created_at_ms ?? 0) / 1000, model: r.model ?? undefined, parent,
+        title: kindTag + (titles.get(r.id) || (r.title && !String(r.title).startsWith("Generate a concise thread title") ? r.title : "") || oneLine(first, 120)),
       })
     }
   } finally {
@@ -344,30 +349,53 @@ class CodexSession implements SessionHandle {
 
   poll(): boolean {
     let changed = this.main.poll()
-    // subagent threads spawned from this one
-    for (const [callId, childId] of this.main.childLinks) {
+    this.index ??= threadIndex()
+    changed = this.linkKids(this.main, this.ref.id, this.root, 0) || changed
+    return changed
+  }
+
+  /** Children: explicit SubAgentActivity links first, then the index's parent links matched to spawn calls in order. */
+  private linkKids(parent: Rollout, parentId: string, parentRoot: Span, depth: number): boolean {
+    if (depth > 4) return false
+    let changed = false
+    // a fork's replayed history contains its parent's spawn records, so only trust the index for forks
+    const links = new Map(parent.meta.forkedFrom ? [] : parent.childLinks)
+    const linked = new Set(links.values())
+    const kids = [...this.index!.values()].filter((t) => t.parent === parentId && !linked.has(t.id)).sort((a, b) => (a.created ?? 0) - (b.created ?? 0))
+    const freeSpawns = [...parent.b.tools.values()]
+      .filter((t) => /spawn_agent/.test(t.attrs.tool ?? "") && !links.has(t.id))
+      .sort((a, b) => (a.start ?? 0) - (b.start ?? 0))
+    kids.forEach((k, i) => links.set(freeSpawns[i]?.id ?? `root:${k.id}`, k.id))
+    for (const [callId, childId] of links) {
+      if (childId === parentId) continue
       let c = this.children.get(childId)
+      if (c && c.b.root.parent && c.b.root.parent !== (parent.b.tools.get(callId) ?? parentRoot)) continue // already placed
       if (!c) {
-        this.index ??= threadIndex()
-        const row = this.index.get(childId)
+        const row = this.index!.get(childId)
         if (!row) continue
         c = new Rollout(row.path, childId, true)
         this.children.set(childId, c)
         c.poll()
-        const host = this.main.b.tools.get(callId)
-        if (host) {
-          const r = c.b.root
+        const r = c.b.root
+        if (c.meta.forkedFrom) {
+          // a forked child's rollout only replays the parent's history; its own work isn't on disk
+          r.children = []
+          r.attrs.fork = true
+          r.attrs.prompt = "Forked thread: its rollout only contains the parent's replayed history, so there is nothing of its own to show."
+          r.start = row.created ?? c.b.firstTs
+          r.end = row.updated ?? c.b.lastTs
+        } else {
           r.start = c.b.firstTs
           r.end = c.b.lastTs
-          r.attrs.agentType = "codex subagent"
-          if (c.meta.forkedFrom) r.attrs.fork = true
-          linkChild(host, r, `subagent · ${row.title || childId}`)
         }
+        r.attrs.agentType = "codex subagent"
+        linkChild(parent.b.tools.get(callId) ?? parentRoot, r, `subagent · ${row.title || childId}`)
         changed = true
-      } else if (c.poll()) {
+      } else if (!c.meta.forkedFrom && c.poll()) {
         c.b.root.end = c.b.lastTs
         changed = true
       }
+      changed = this.linkKids(c, childId, c.b.root, depth + 1) || changed
     }
     return changed
   }
