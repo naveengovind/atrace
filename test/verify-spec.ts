@@ -8,6 +8,7 @@ function firstDiff(a: any, b: any, at = ""): string | null {
   if (Object.is(a, b)) return null
   if (typeof a !== "object" || typeof b !== "object" || !a || !b) return `${at}: ${JSON.stringify(a)?.slice(0, 80)} vs ${JSON.stringify(b)?.slice(0, 80)}`
   for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (k in a !== k in b) return `${at}.${k}: present on one side only (${k in a ? "first" : "second"})`
     const d = firstDiff(a[k], b[k], `${at}.${k}`)
     if (d) return d
   }

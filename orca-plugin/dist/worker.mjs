@@ -3489,7 +3489,7 @@ function toolInputBlocks(sp, cx) {
       if (seg.kind === "cmd")
         out.push(...code(seg.text, L, { lang: "bash", wrap: true, prompt: "$" }));
       else {
-        out.push({ k: "heading", text: "Heredoc", detail: seg.label });
+        out.push(defined({ k: "heading", text: "Heredoc", detail: seg.label || undefined }));
         out.push(...code(seg.text, L, { ...seg.path ? syntaxFor(seg.path) : seg.lang ? { lang: seg.lang } : {}, lineNumbers: true }));
       }
     }
@@ -3557,7 +3557,7 @@ function patchBlocks(patch, L) {
   const out = [];
   for (const f of files.slice(0, 30)) {
     const verb = f.kind === "Add" ? "Added" : f.kind === "Delete" ? "Deleted" : "Modified";
-    out.push({ k: "heading", text: verb, detail: tildify(f.path), tone: f.kind === "Add" ? "good" : f.kind === "Delete" ? "bad" : undefined });
+    out.push(defined({ k: "heading", text: verb, detail: tildify(f.path), tone: f.kind === "Add" ? "good" : f.kind === "Delete" ? "bad" : undefined }));
     if (f.diff.includes(`
 @@ `))
       out.push({ k: "diff", patch: f.diff, ...syntaxFor(f.path), lineNumbers: false });

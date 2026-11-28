@@ -191,7 +191,9 @@ export function renderBlock(b: Block, ctx: DomCtx, where?: Section["id"]): El {
 
 export function renderSection(s: Section, ctx: DomCtx): El {
   const kids = s.blocks.map((b) => renderBlock(b, ctx, s.id))
-  const note = s.note ? h("span", { class: "muted" }, ` ${s.note}`) : null
+  // pointer wording is this surface's: the spec says what the links do, the DOM says how
+  const noteText = s.note ?? (s.id === "calls" ? "click one to open it" : undefined)
+  const note = noteText ? h("span", { class: "muted" }, ` ${noteText}`) : null
   const body = h("div", { class: "sec-body" }, ...kids)
   const cls = `sec ${s.tone === "bad" ? "bad" : ""}`
   if (s.collapse !== "none") return h("details", { class: cls, open: s.collapse === "open" || null, "data-section": s.id }, h("summary", {}, s.title, note), body)

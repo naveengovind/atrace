@@ -13,10 +13,11 @@ import { DetailView, spanSig, type ImageProtocol } from "./DetailView"
 import { imagesFor } from "../view/blocks"
 import { fit, LineView, padEnd, padStart, width, type Line, type Seg } from "./lines"
 import { shownAs } from "../view/tree"
+import { buildRun } from "../view/rows"
+import { isLive, LIVE_WINDOW_S, matches } from "../view/list"
 import { axis, buildRows, hasKids, laneHeader, rowLine, type TreeState, type ViewMode } from "./tree"
 import { T, TYPE } from "./theme"
 
-const LIVE_WINDOW = 120
 
 function stamp(ts: number): string {
   const d = new Date(ts * 1000)
@@ -91,7 +92,7 @@ function Picker({ sessions, scanning, errors, onOpen, onQuit, state }: {
   }, [sessions])
   const nav: (AgentId | null)[] = [null, ...ADAPTERS.map((a) => a.id).filter((id) => counts.get(id))]
   const q = filter.toLowerCase()
-  const shown = sessions.filter((s) => (!agent || s.agent === agent) && (!q || `${s.title} ${s.cwd} ${s.id} ${s.agent}`.toLowerCase().includes(q)))
+  const shown = sessions.filter((s) => matches(s, q, agent))
   const cur = Math.min(cursor, Math.max(0, shown.length - 1))
   const SW = 26
   const MW = W - SW - 1
@@ -202,7 +203,7 @@ function Picker({ sessions, scanning, errors, onOpen, onQuit, state }: {
     const s = shown[i]!
     const sel = i === cur
     const bg = sel ? T.sel : undefined
-    const live = now - s.updated < LIVE_WINDOW
+    const live = isLive(s, now)
     main.push([
       { t: sel ? " ▎" : "  ", fg: T.bright, bg },
       { t: live ? "●" : " ", fg: T.live, bg },
@@ -290,7 +291,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   expanded.add(root.id) // the trace root stays open (its id survives rebuilds)
 
   const rows = useMemo(() => buildRows(st), [version, zoom, showHooks, expanded.size, root])
-  const liveNow = Date.now() / 1000 - lastWrite.current < LIVE_WINDOW
+  const liveNow = Date.now() / 1000 - lastWrite.current < LIVE_WINDOW_S
   const now = liveNow ? Date.now() / 1000 : null
   const maxTurn = useMemo(() => {
     let m = 0.001
@@ -323,7 +324,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
           return
         }
       }
-      if (Date.now() / 1000 - lastWrite.current < LIVE_WINDOW) setVersion((v) => v + 1)
+      if (Date.now() / 1000 - lastWrite.current < LIVE_WINDOW_S) setVersion((v) => v + 1)
     }, 1000)
     return () => clearInterval(t)
   }, [handle, follow])
@@ -576,8 +577,8 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
 
   // ---------------- compose
   const lines: Line[] = []
-  const g = aggregate(zoom)
   const agentId = handle.ref.agent
+  const run = buildRun(zoom, meta, { id: agentId, label: agentLabel(agentId), color: agentColor(agentId) }, { hooks: showHooks, now })
   const crumbs: Line = [
     { t: " Traces", fg: T.muted }, { t: "  ›  ", fg: T.ghost },
     { t: "● ", fg: agentColor(agentId) }, { t: agentLabel(agentId), fg: T.text }, { t: "  ›  ", fg: T.ghost },
@@ -588,25 +589,13 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   if (liveNow) chips.push({ t: " ● LIVE ", fg: T.live, bg: "#052e16", b: true }, { t: " " })
   if (follow) chips.push({ t: " FOLLOW ", fg: T.warn, bg: T.warnBg, b: true }, { t: " " })
   lines.push(spread(crumbs, chips, W))
-  const turns = root.children.filter((c) => c.kind === "turn").length
-  const inTok = g.tokens.input + g.tokens.cacheRead + g.tokens.cacheWrite
-  const z0 = zoom.subtreeStart(), z1 = zoom.subtreeEnd()
-  const ps: Seg[][] = [
-    pill("Latency", z0 != null && z1 != null ? fmtDur(z1 - z0) : "—", T.bright),
-    pill("Turns", String(turns)),
-    pill("Generations", `${g.llm} · Σ${fmtDur(g.llmTime)}`, TYPE.llm!.fg),
-    pill("Tools", `${g.tool} · Σ${fmtDur(g.toolTime)}`, TYPE.tool!.fg),
-  ]
-  if (g.agent) ps.push(pill("Agents", String(g.agent), TYPE.agent!.fg))
-  ps.push(pill("Tokens", `${humanTokens(inTok)} → ${humanTokens(g.tokens.output)}`))
-  if (g.errors) ps.push(pill("Errors", String(g.errors), T.error))
-  if (meta.model) ps.push(pill("", meta.model, T.muted))
-  lines.push([{ t: " " }, ...joinPills(ps)])
-  const env: Seg[] = [{ t: " " + tildify(meta.cwd), fg: T.faint }]
-  if (meta.branch) env.push({ t: `   ${meta.branch}`, fg: T.faint })
+  // the run header comes from the shared RunSpec (for the zoomed span), the same sentence the Orca panel shows
+  lines.push([{ t: " " + run.summary, fg: T.text }, ...(meta.model ? [{ t: `   ${meta.model}`, fg: T.muted }] : [])])
+  const env: Seg[] = [{ t: " " + (run.cwd ?? ""), fg: T.faint }]
+  if (run.branch) env.push({ t: `   ${run.branch}`, fg: T.faint })
   if (meta.version) env.push({ t: `   ${meta.version}`, fg: T.faint })
   lines.push(env)
-  if (meta.notes?.length) lines.push([{ t: " ⚠ ", fg: T.warn }, { t: meta.notes.join("   ·   "), fg: "#a16207" }])
+  if (run.notes.length) lines.push([{ t: " ⚠ ", fg: T.warn }, { t: run.notes.join(". ") + ".", fg: "#a16207" }])
 
   // tree panel (plain styled lines)
   const tree: Line[] = []

@@ -8,6 +8,7 @@ import { pierreDiff, releaseDiffs } from "./pierre"
 import { h, icon, put, type El, type Kid } from "../../surfaces/dom/h"
 import { renderDetailBody, renderDetailHead, renderRow, type DomCtx } from "../../surfaces/dom/render"
 import { dur } from "../../view/fmt"
+import { groupSessions, isLive, matches } from "../../view/list"
 import { SPEC_VERSION, type Action, type DetailSpec, type RowSpec, type RunSpec } from "../../view/spec"
 
 declare const orca: {
@@ -19,38 +20,13 @@ declare const orca: {
 const byId = (id: string) => document.getElementById(id)
 
 // ---------------------------------------------------------------- formatting
-function ago(ts: number): string {
-  const d = Date.now() / 1000 - ts
-  if (d < 60) return "just now"
-  if (d < 3600) return `${Math.floor(d / 60)} min ago`
-  if (d < 86400) return `${Math.floor(d / 3600)} h ago`
-  return new Date(ts * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" })
-}
-/** Short time label that fits the day group it sits in. */
-function when(ts: number, group: string): string {
-  const d = new Date(ts * 1000)
-  if (group === "Today") return ago(ts)
-  if (group === "Yesterday") return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
-  if (group === "Earlier this week") return d.toLocaleDateString(undefined, { weekday: "short" })
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" })
-}
-
-function dayGroup(ts: number): string {
-  const now = new Date(), d = new Date(ts * 1000)
-  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
-  const days = Math.round((start(now) - start(d)) / 86400000)
-  if (days <= 0) return "Today"
-  if (days === 1) return "Yesterday"
-  if (days < 7) return "Earlier this week"
-  if (days < 31) return "Earlier this month"
-  return "Older"
-}
 const tilde = (p: string) => p.replace(/^\/Users\/[^/]+/, "~").replace(/^\/home\/[^/]+/, "~")
 
 /** Every answer carries the spec version it was built with; a mismatch means the panel and worker disagree. */
 async function req(name: string, input?: unknown, timeoutMs = 60000): Promise<any> {
   const r = await orca.plugin.request(name, input, { timeoutMs })
-  if (r && typeof r === "object" && "v" in r && r.v !== SPEC_VERSION && !S.skew) {
+  const carriesSpec = name.startsWith("trace.") && name !== "trace.image" || name === "sessions.list"
+  if (carriesSpec && (!r || r.v !== SPEC_VERSION) && !S.skew) {
     S.skew = true
     document.body.prepend(h("p", { class: "hint bad skew" }, "This panel and the atrace worker are different versions. Close and reopen the panel to load the new one."))
   }
@@ -143,7 +119,7 @@ async function openSession(agent: string, id: string, restore?: string | null) {
     const t: Trace = await req("trace.open", { ...S.session, hooks: S.showHooks }, 120000)
     S.trace = t
     S.version = t.version
-    S.live = Date.now() / 1000 - t.lastWrite < 120
+    S.live = isLive({ updated: t.lastWrite }, Date.now() / 1000)
     const root = t.run.root.id
     S.expanded.add(root)
     await fetchKids(root)
@@ -372,25 +348,18 @@ function renderList() {
 function renderSessionRows() {
   const box = byId("session-rows")
   if (!box) return
-  const q = S.q.toLowerCase()
   const now = Date.now() / 1000
-  const shown = S.sessions.filter((s) => (!S.agentFilter || s.agent === S.agentFilter) && (!q || `${s.title} ${s.cwd} ${s.id} ${s.agentLabel}`.toLowerCase().includes(q)))
-  const groups = new Map<string, any[]>()
-  for (const s of shown.slice(0, 500)) {
-    const g = now - s.updated < 120 ? "Running now" : dayGroup(s.updated)
-    if (!groups.has(g)) groups.set(g, [])
-    groups.get(g)!.push(s)
-  }
+  const shown = S.sessions.filter((s) => matches(s, S.q, S.agentFilter))
   const kids: Kid[] = []
-  for (const [g, list] of groups) {
-    kids.push(h("h2", { class: "group" }, g))
-    for (const s of list)
+  for (const g of groupSessions(shown.slice(0, 500), now)) {
+    kids.push(h("h2", { class: "group" }, g.title))
+    for (const { item: s, when } of g.items)
       kids.push(h("button", { class: "session", onclick: () => openSession(s.agent, s.id) },
         h("span", { class: "swatch", style: { "--c": s.color }, title: s.agentLabel }),
         h("span", { class: "s-main" },
           h("span", { class: "s-title" }, s.title),
           h("span", { class: "s-meta" }, h("span", {}, s.agentLabel), s.cwd ? h("span", { class: "s-dir" }, tilde(s.cwd)) : null)),
-        h("span", { class: `s-when ${g === "Running now" ? "live" : ""}` }, g === "Running now" ? "live" : when(s.updated, g))))
+        h("span", { class: `s-when ${g.live ? "live" : ""}` }, when)))
   }
   if (!shown.length && !S.loading) kids.push(h("p", { class: "hint" }, S.q ? "No sessions match that search." : "No sessions found yet. Run an agent, then rescan."))
   if (shown.length > 500) kids.push(h("p", { class: "hint" }, `Showing the newest 500 of ${shown.length}. Search to narrow it down.`))

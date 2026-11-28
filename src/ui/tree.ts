@@ -106,13 +106,6 @@ export function displayName(sp: Span, st?: TreeState, now: number | null = null)
   return { main: r.label, sub: r.detail ?? "" }
 }
 
-function tokensShort(sp: Span): string {
-  const u = sp.attrs.usage
-  if (sp.kind !== "llm" || !u) return ""
-  const inp = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0)
-  return `${humanTokens(inp)}→${humanTokens(u.output ?? 0)}`
-}
-
 export interface RowOpts {
   selected: boolean
   match: boolean
@@ -122,12 +115,12 @@ export interface RowOpts {
   laneW: number // timeline only
 }
 
-/** One tree row, exactly `w` columns. */
+/** One tree row, exactly `w` columns, drawn from the shared RowSpec (words, status, timing, counts). */
 export function rowLine(r: Row, st: TreeState, w: number, o: RowOpts): Line {
   const { sp, depth } = r
+  const spec = buildRow(sp, { hooks: st.showHooks, now: o.now })
   const bg = o.selected ? T.sel : undefined
-  const kids = hasKids(sp, st)
-  const caret = kids ? (st.expanded.has(sp.id) ? "▾" : "▸") : " "
+  const caret = spec.kids ? (st.expanded.has(sp.id) ? "▾" : "▸") : " "
   const lead: Seg[] = [
     { t: o.selected ? "▎" : " ", fg: T.bright, bg },
     { t: "│ ".repeat(depth), fg: T.ghost, bg },
@@ -135,22 +128,25 @@ export function rowLine(r: Row, st: TreeState, w: number, o: RowOpts): Line {
     badge(sp.kind),
     { t: " ", bg },
   ]
-  const { main, sub } = displayName(sp, st, o.now)
-  const nameFg = sp.error ? T.error : o.selected ? T.bright : T.text
-  const name: Seg[] = [{ t: main, fg: nameFg, bg, b: sp.kind === "turn" || sp.kind === "session" || o.selected, u: o.match }]
-  if (sub) name.push({ t: "  " + sub, fg: o.selected ? T.text : T.muted, bg, u: o.match })
-  if (sp.error) name.unshift({ t: "✕ ", fg: T.error, bg })
-  if (sp.open) name.unshift({ t: "◌ ", fg: T.warn, bg })
+  const failed = spec.status?.kind === "failed"
+  const running = spec.status?.kind === "running"
+  const nameFg = failed ? T.error : o.selected ? T.bright : spec.style === "thinking" || spec.style === "quiet" ? T.muted : T.text
+  const name: Seg[] = [{ t: spec.label, fg: nameFg, bg, b: spec.style === "turn" || spec.style === "session" || o.selected, u: o.match }]
+  if (spec.tag) name.push({ t: ` ${spec.tag}`, fg: TYPE.agent!.fg, bg })
+  if (spec.detail) name.push({ t: "  " + spec.detail, fg: o.selected ? T.text : T.muted, bg, u: o.match })
+  if (spec.diff) name.push({ t: `  +${spec.diff.add}`, fg: T.ok, bg }, { t: ` −${spec.diff.del}`, fg: T.error, bg })
+  if (failed) name.unshift({ t: spec.status!.text === "failed" ? "✕ " : `✕ ${spec.status!.text} `, fg: T.error, bg })
+  if (running) name.unshift({ t: "◌ ", fg: T.warn, bg })
 
-  const d = spanDuration(sp, o.now)
-  const lat = fmtDur(d)
+  const d = spec.dur
+  const lat = spec.durText || "…"
   const leadW = lead.reduce((a, s) => a + width(s.t), 0)
 
   if (o.mode === "tree") {
-    const tok = tokensShort(sp)
+    const tok = spec.tokens && (spec.tokens.in || spec.tokens.out) ? `${humanTokens(spec.tokens.in)}→${humanTokens(spec.tokens.out)}` : ""
     const right: Seg[] = [
       { t: padStart(tok, 12), fg: T.faint, bg },
-      { t: padStart(lat, 8), fg: sp.open ? T.warn : (d ?? 0) >= 30 ? T.warn : (d ?? 0) >= 5 ? T.text : T.muted, bg, b: (d ?? 0) >= 5 },
+      { t: padStart(lat, 8), fg: running ? T.warn : (d ?? 0) >= 30 ? T.warn : (d ?? 0) >= 5 ? T.text : T.muted, bg, b: (d ?? 0) >= 5 },
       { t: " ", bg },
     ]
     const nameW = Math.max(4, w - leadW - 21)

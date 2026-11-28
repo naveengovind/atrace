@@ -270,7 +270,9 @@ interface Props {
 
 export const DetailView = memo(function DetailView({ sp, sig, now, width, height, tab, full, focused, imageProtocol, scrollRef }: Props) {
   const style = useSyntax()
-  const built = useMemo(() => buildDetail(sp, { now, full, raw: tab === "json" }), [sp.id, sig, tab, full])
+  // a running step's "Took" counts up: rebuild each second while it is open
+  const tick = sp.open && now != null ? Math.floor(now) : 0
+  const built = useMemo(() => buildDetail(sp, { now, full, raw: tab === "json" }), [sp.id, sig, tab, full, tick])
   const header = detailHeader(built.spec, width - 2, tab)
   return (
     <box flexDirection="column" width={width} height={height} backgroundColor={T.bg}>
