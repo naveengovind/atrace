@@ -54,7 +54,7 @@ Databases belonging to other programs are opened so that atrace never creates fi
 
 ```
 Span tree ──▶ view/ (builders) ──▶ UI spec (plain JSON) ──▶ surfaces/
-              tree   which spans are rows        RowSpec, RunSpec,        dom   → Orca panel (any web surface)
+              tree   which spans are rows        RowSpec, RunSpec,        dom   → any web surface
               rows   labels, status, timing      DetailSpec: sections     ui/   → terminal app (OpenTUI)
               detail sections, facts, blocks    of typed blocks          text  → --spec, fallback for all
 ```
@@ -102,25 +102,12 @@ thinking), `n`/`N` · `tab` focus detail · `o` full-screen detail · `s` stats 
 
 ```
 bun install
-bun test                      # chunked-tail == whole-file parse
+bun test                      # chunked-tail parsing, DOM surface, every block kind
 bun test/verify-all.ts        # parse every session on this machine, check invariants
-bun test/verify-blocks.ts     # build every observation panel: no exceptions, valid diffs, no image bytes in JSON
+bun test/verify-spec.ts       # every step's spec: deterministic, plain JSON, valid, renders as text
+bun test/verify-tree.ts       # carets match what expanding shows; every row reachable from the root
+bun test/verify-blocks.ts     # every step's detail: no exceptions, valid diffs, no image bytes in JSON
 bun test/snap-span.tsx out.json claude <id> Edit 0   # render one observation panel headlessly
 bun test/snap.tsx out/ <id> e j j snap:name     # headless frames (KITTY=1 for kitty keys)
 uv run test/render.py out/*.json                # frames → PNG
-```
-
-## Orca plugin
-
-`orca-plugin/` is the same viewer as an [Orca](https://www.onorca.dev) sidebar panel ("Agent traces").
-A Node worker (`src/orca/worker.ts` → `orca-plugin/dist/worker.mjs`) runs the same adapters under Orca's
-Node and answers the panel in pages under Orca's 1 MiB limit; the panel (`src/orca/panel/app.ts` →
-`orca-plugin/panel/app.js`) is an HTML page styled from Orca's theme variables, with highlight.js, HTML diffs
-and full-resolution images. It reopens on the last session you viewed and polls live sessions.
-
-```
-bun run build:orca                                   # rebuild dist/worker.mjs and panel/app.js
-orca plugin dev load orca-plugin --json              # load it (asks for approval the first time)
-orca plugin open local.atrace --panel traces --json  # show it
-bun test/verify-service.ts                           # largest worker answer over every span (must stay < 1 MiB)
 ```

@@ -1,6 +1,6 @@
 /**
  * The UI spec: what to show, independent of where. Builders in src/view turn spans into these specs;
- * each surface (terminal app, Orca panel, plain text, and any added later) translates a spec into its own
+ * each surface (terminal app, plain text, a web page, and any added later) translates a spec into its own
  * output and nothing else, so layout decisions live here once.
  *
  * Rules for this file:

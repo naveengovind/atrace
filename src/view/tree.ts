@@ -1,6 +1,6 @@
 /**
  * The tree every surface shows: which spans are rows, and what sits under each. One definition, so the
- * terminal app, the Orca panel and any later surface agree on carets, counts and where a step lives.
+ * terminal app, the text output and any later surface agree on carets, counts and where a step lives.
  */
 import type { Span } from "../core/span"
 

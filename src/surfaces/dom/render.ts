@@ -1,6 +1,6 @@
 /**
  * DOM surface: translates specs (src/view/spec.ts) into HTML elements. Any browser-based surface can use
- * it (the Orca panel today); the host supplies a context for what only it can do: run actions, fetch
+ * it; the host supplies a context for what only it can do: run actions, fetch
  * image bytes, and optionally draw diffs with a richer renderer. Styling lives with the host (CSS classes).
  */
 import hljs from "highlight.js/lib/common"

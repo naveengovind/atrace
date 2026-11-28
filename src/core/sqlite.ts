@@ -1,6 +1,6 @@
 /**
  * Open another program's SQLite database without ever writing next to it, under Bun (bun:sqlite)
- * or Node (node:sqlite, e.g. inside an Orca plugin worker).
+ * or Node (node:sqlite).
  *  - WAL file present and its -shm already exists → ordinary read-only open (sees live writes, creates nothing)
  *  - WAL file present but no -shm               → replay the WAL into an in-memory copy
  *  - no (or empty) WAL                           → immutable=1 URI (no locks, no -shm/-wal created)

@@ -589,7 +589,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   if (liveNow) chips.push({ t: " ● LIVE ", fg: T.live, bg: "#052e16", b: true }, { t: " " })
   if (follow) chips.push({ t: " FOLLOW ", fg: T.warn, bg: T.warnBg, b: true }, { t: " " })
   lines.push(spread(crumbs, chips, W))
-  // the run header comes from the shared RunSpec (for the zoomed span), the same sentence the Orca panel shows
+  // the run header comes from the shared RunSpec (for the zoomed span), the same sentence every surface shows
   lines.push([{ t: " " + run.summary, fg: T.text }, ...(meta.model ? [{ t: `   ${meta.model}`, fg: T.muted }] : [])])
   const env: Seg[] = [{ t: " " + (run.cwd ?? ""), fg: T.faint }]
   if (run.branch) env.push({ t: `   ${run.branch}`, fg: T.faint })

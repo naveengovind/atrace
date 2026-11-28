@@ -1,5 +1,5 @@
 // Runs under Bun or Node: discover + open every session and print counts (parity check across runtimes).
-import { ADAPTERS } from "../adapters"
+import { ADAPTERS } from "../src/adapters"
 const out: Record<string, any> = {}
 for (const a of ADAPTERS) {
   let sessions = 0, spans = 0, errors = 0

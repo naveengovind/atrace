@@ -16,7 +16,7 @@ import type { Adapter, SessionRef } from "../core/session"
 
 const ROOT = join(homedir(), ".gemini", "tmp")
 
-/** macOS privacy-protected home folders: reading them from an app (e.g. inside Orca) raises a permission prompt. */
+/** macOS privacy-protected home folders: reading them from an app raises a permission prompt. */
 const PROTECTED = new Set(["Library", "Documents", "Desktop", "Downloads", "Pictures", "Movies", "Music", "Public", "Applications"])
 
 let hashMap: Map<string, string> | null = null
