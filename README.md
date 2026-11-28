@@ -52,10 +52,14 @@ Databases belonging to other programs are opened so that atrace never creates fi
 
 ## Keys
 
-`↑↓/jk` move · `⏎/space` fold · `←→/hl` collapse/expand · `e`/`E` expand turn/all · `c` collapse ·
-`z`/`x` zoom in/out (rescale the timeline) · `/` search (names, inputs, outputs, thinking), `n`/`N` ·
-`tab` focus detail · `o` full-screen detail · `s` stats (tools by total time, p50/max, slowest
-spans) · `f` follow live · `H` all hooks · `esc` back. The mouse works for clicking and scrolling.
+The layout follows Langfuse-style trace views: TRACE → SPAN (turn) → GENERATION / TOOL / AGENT / EVENT
+observations on the left, with the selected observation on the right (header pills,
+Preview/JSON tabs, Input / Output / Metadata cards; generations show chat-style role cards).
+
+`↑↓/jk` move · `⏎/space` fold · `←→/hl` collapse/expand · `t` Tree ⇄ Timeline · `v` Preview ⇄ JSON ·
+`e`/`E` expand turn/all · `c` collapse · `z`/`x` zoom in/out · `/` search (names, inputs, outputs,
+thinking), `n`/`N` · `tab` focus detail · `o` full-screen detail · `s` stats · `f` follow live ·
+`H` all hooks · `esc` back. The mouse works for clicking (rows, Tree/Timeline, sidebar) and scrolling.
 
 ## Development
 

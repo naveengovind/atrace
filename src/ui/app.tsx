@@ -5,37 +5,48 @@ import { ADAPTERS, adapterFor } from "../adapters"
 import { fmtDur, humanTokens, oneLine, tildify } from "../core/format"
 import type { AgentId, SessionHandle, SessionRef } from "../core/session"
 import { aggregate, Span } from "../core/span"
-import { detailLines } from "./detail"
-import { fit, LineView, padEnd, padStart, type Line, type Seg } from "./lines"
-import { axis, buildRows, columns, hasKids, laneHeader, rowLine, type TreeState } from "./tree"
-import { KIND_COLOR, T } from "./theme"
+import { detailLines, type DetailTab } from "./detail"
+import { fit, LineView, padEnd, padStart, width, type Line, type Seg } from "./lines"
+import { axis, buildRows, hasKids, laneHeader, rowLine, type TreeState, type ViewMode } from "./tree"
+import { T, TYPE } from "./theme"
 
 const LIVE_WINDOW = 120
 
-function ago(ts: number): string {
-  const d = Date.now() / 1000 - ts
-  if (d < 60) return "now"
-  if (d < 3600) return `${Math.floor(d / 60)}m ago`
-  if (d < 86400) return `${Math.floor(d / 3600)}h ago`
-  if (d < 86400 * 30) return `${Math.floor(d / 86400)}d ago`
-  return new Date(ts * 1000).toISOString().slice(0, 10)
+function stamp(ts: number): string {
+  const d = new Date(ts * 1000)
+  const p = (n: number) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
-
 function size(n: number) {
-  return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${n}b`
+  return n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : n ? `${n} B` : ""
 }
 
 const agentColor = (id: AgentId) => ADAPTERS.find((a) => a.id === id)?.color ?? T.accent
 const agentLabel = (id: AgentId) => ADAPTERS.find((a) => a.id === id)?.label ?? id
 
-function badge(text: string, bg: string): Seg[] {
-  return [{ t: ` ${text} `, fg: T.bg, bg, b: true }]
+function pill(label: string, value: string, fg: string = T.text): Seg[] {
+  return label ? [{ t: ` ${label} `, fg: T.muted, bg: T.pill }, { t: `${value} `, fg, bg: T.pill, b: true }] : [{ t: ` ${value} `, fg, bg: T.pill }]
 }
-
-function keyHints(pairs: [string, string][]): Line {
-  const l: Line = [{ t: " " }]
-  for (const [k, v] of pairs) l.push({ t: k, fg: T.accent, b: true }, { t: ` ${v}   `, fg: T.muted })
+function joinPills(ps: Seg[][]): Line {
+  const l: Line = []
+  ps.forEach((p, i) => {
+    if (i) l.push({ t: " " })
+    l.push(...p)
+  })
   return l
+}
+function keys(pairs: [string, string][]): Line {
+  const l: Line = [{ t: " " }]
+  for (const [k, v] of pairs) l.push({ t: ` ${k} `, fg: T.text, bg: T.pill }, { t: ` ${v}  `, fg: T.faint })
+  return l
+}
+function lw(l: Line) {
+  return l.reduce((a, s) => a + width(s.t), 0)
+}
+/** Left part + right part on one line of width w. */
+function spread(left: Line, right: Line, w: number): Line {
+  const room = w - lw(right)
+  return [...fit(left, Math.max(0, room)), ...right]
 }
 
 function Screen({ lines, w, onMouseDown, onMouseScroll }: {
@@ -50,7 +61,7 @@ function Screen({ lines, w, onMouseDown, onMouseScroll }: {
   )
 }
 
-// ====================================================================== picker
+// ====================================================================== sessions list
 
 function Picker({ sessions, scanning, errors, onOpen, onQuit, state }: {
   sessions: SessionRef[]; scanning: string[]; errors: string[]; onOpen: (r: SessionRef) => void; onQuit: () => void
@@ -72,21 +83,26 @@ function Picker({ sessions, scanning, errors, onOpen, onQuit, state }: {
     for (const s of sessions) m.set(s.agent, (m.get(s.agent) ?? 0) + 1)
     return m
   }, [sessions])
-  const tabs: (AgentId | null)[] = [null, ...ADAPTERS.map((a) => a.id).filter((id) => counts.get(id))]
+  const nav: (AgentId | null)[] = [null, ...ADAPTERS.map((a) => a.id).filter((id) => counts.get(id))]
   const q = filter.toLowerCase()
   const shown = sessions.filter((s) => (!agent || s.agent === agent) && (!q || `${s.title} ${s.cwd} ${s.id} ${s.agent}`.toLowerCase().includes(q)))
   const cur = Math.min(cursor, Math.max(0, shown.length - 1))
-  const listH = Math.max(1, H - 6)
+  const SW = 26
+  const MW = W - SW - 1
+  const tableTop = 6
+  const listH = Math.max(1, H - tableTop - 1)
   const top = Math.max(0, Math.min(cur - Math.floor(listH / 2), shown.length - listH))
-
-  // persist across screen switches
   state.cursor = cur
   state.filter = filter
   state.agent = agent
 
+  const setNav = (i: number) => {
+    setAgent(nav[(i + nav.length) % nav.length] ?? null)
+    setCursor(0)
+  }
   useKeyboard((k: KeyEvent) => {
     if (typing) {
-      if (k.name === "return" || k.name === "escape" || k.name === "down" || k.name === "up") {
+      if (["return", "escape", "down", "up"].includes(k.name)) {
         setTyping(false)
         if (k.name === "escape") setFilter("")
         return
@@ -101,8 +117,7 @@ function Picker({ sessions, scanning, errors, onOpen, onQuit, state }: {
       case "q":
         return onQuit()
       case "escape":
-        if (filter) setFilter("")
-        return
+        return filter ? setFilter("") : undefined
       case "down":
       case "j":
         return setCursor(Math.min(n - 1, cur + 1))
@@ -118,58 +133,63 @@ function Picker({ sessions, scanning, errors, onOpen, onQuit, state }: {
       case "end":
         return setCursor(n - 1)
       case "return":
-        if (shown[cur]) onOpen(shown[cur]!)
-        return
+        return shown[cur] ? onOpen(shown[cur]!) : undefined
       case "tab":
+        return setNav(nav.indexOf(agent) + (k.shift ? -1 : 1))
+      case "left":
+        return setNav(nav.indexOf(agent) - 1)
       case "right":
-      case "left": {
-        const i = tabs.indexOf(agent)
-        const d = k.name === "left" || k.shift ? -1 : 1
-        setAgent(tabs[(i + d + tabs.length) % tabs.length] ?? null)
-        return setCursor(0)
-      }
+        return setNav(nav.indexOf(agent) + 1)
     }
     if (k.sequence === "/") setTyping(true)
     else if (k.sequence === "g") setCursor(0)
     else if (k.sequence === "G") setCursor(n - 1)
-    else if (k.sequence && /^[0-9]$/.test(k.sequence)) {
-      setAgent(tabs[Number(k.sequence)] ?? null)
-      setCursor(0)
-    }
+    else if (k.sequence && /^[0-9]$/.test(k.sequence)) setNav(Number(k.sequence))
   })
 
-  const lines: Line[] = []
-  // header
-  const right = scanning.length ? `scanning ${scanning.join(", ")}…  ` : `${sessions.length} sessions  `
-  const left: Line = [...badge("◆ atrace", T.accent), { t: "  agent session traces", fg: T.muted }]
-  const lw = left.reduce((a, s) => a + Bun.stringWidth(s.t), 0)
-  lines.push([...left, { t: padStart(right, Math.max(0, W - lw)), fg: scanning.length ? T.warn : T.muted }])
-  // tabs
-  const tabLine: Line = [{ t: " " }]
-  tabs.forEach((id, i) => {
-    const label = id ? agentLabel(id) : "All"
-    const n = id ? counts.get(id) ?? 0 : sessions.length
+  // sidebar
+  const side: Line[] = []
+  side.push([{ t: " ◆ ", fg: T.bright, b: true }, { t: "atrace", fg: T.bright, b: true }])
+  side.push([{ t: "   agent traces", fg: T.faint }])
+  side.push([])
+  side.push([{ t: "  TRACING", fg: T.faint, b: true }])
+  nav.forEach((id, i) => {
     const sel = id === agent
-    const color = id ? agentColor(id) : T.accent
-    tabLine.push(
-      sel ? { t: ` ${i} ${label} ${n} `, fg: T.bg, bg: color, b: true } : { t: ` ${i} `, fg: T.faint },
-      ...(sel ? [] : [{ t: label, fg: color }, { t: ` ${n} `, fg: T.muted }] as Seg[]),
-      { t: " " },
-    )
+    const bg = sel ? T.sel : undefined
+    const label = id ? agentLabel(id) : "All traces"
+    const n = id ? counts.get(id) ?? 0 : sessions.length
+    side.push([
+      { t: sel ? " ▎" : "  ", fg: T.bright, bg },
+      { t: id ? "● " : "◇ ", fg: id ? agentColor(id) : T.muted, bg },
+      { t: padEnd(label, SW - 12), fg: sel ? T.bright : T.text, bg, b: sel },
+      { t: padStart(String(n), 5), fg: T.faint, bg },
+      { t: padStart(i <= 9 ? String(i) : "", 3), fg: T.ghost, bg },
+      { t: " ", bg },
+    ])
   })
-  lines.push(tabLine)
-  // search
-  lines.push([
-    { t: " ⌕ ", fg: typing ? T.accent : T.muted },
-    filter || typing
-      ? { t: filter + (typing ? "▏" : ""), fg: T.bright }
-      : { t: "press / to filter by title, project or id", fg: T.faint },
-    { t: shown.length !== sessions.length ? `   ${shown.length} match` : "", fg: T.muted },
+  if (scanning.length) {
+    side.push([])
+    side.push([{ t: "  scanning…", fg: T.warn }])
+    for (const s of scanning.slice(0, 4)) side.push([{ t: "   " + s, fg: T.faint }])
+  }
+
+  // main
+  const main: Line[] = []
+  const heading = agent ? agentLabel(agent) : "Traces"
+  main.push(spread([{ t: " " + heading, fg: T.bright, b: true }], [{ t: `${shown.length} of ${sessions.length} sessions `, fg: T.faint }], MW))
+  main.push([])
+  const boxC = typing ? T.borderFocus : T.border
+  main.push([{ t: " ╭" + "─".repeat(Math.max(0, MW - 4)) + "╮", fg: boxC }])
+  main.push([
+    { t: " │ ", fg: boxC }, { t: "⌕ ", fg: T.muted },
+    ...fit(filter || typing ? [{ t: filter + (typing ? "▏" : ""), fg: T.bright }] : [{ t: "Search by name, project or id   ( / )", fg: T.faint }], Math.max(0, MW - 8)),
+    { t: "│", fg: boxC },
   ])
-  // column header
-  const titleW = Math.max(20, W - 2 - 2 - 13 - 28 - 9 - 7 - 4)
-  lines.push([
-    { t: "    " + padEnd("agent", 13) + padEnd("title", titleW) + " " + padEnd("project", 28) + padStart("updated", 9) + padStart("size", 7), fg: T.faint },
+  main.push([{ t: " ╰" + "─".repeat(Math.max(0, MW - 4)) + "╯", fg: boxC }])
+  const projW = Math.min(30, Math.max(14, Math.floor(MW * 0.2)))
+  const nameW = Math.max(16, MW - 2 - 21 - 14 - projW - 9 - 3)
+  main.push([
+    { t: "   " + padEnd("Timestamp", 21) + padEnd("Name", nameW) + " " + padEnd("Agent", 14) + padEnd("Project", projW) + padStart("Size", 9), fg: T.muted, b: true },
   ])
   const now = Date.now() / 1000
   for (let i = top; i < Math.min(shown.length, top + listH); i++) {
@@ -177,27 +197,35 @@ function Picker({ sessions, scanning, errors, onOpen, onQuit, state }: {
     const sel = i === cur
     const bg = sel ? T.sel : undefined
     const live = now - s.updated < LIVE_WINDOW
-    lines.push([
-      { t: sel ? " ▌" : "  ", fg: T.accent, bg },
-      { t: live ? "● " : "  ", fg: T.live, bg },
-      { t: padEnd(agentLabel(s.agent), 13), fg: agentColor(s.agent), bg, b: sel },
-      { t: padEnd(oneLine(s.title, 300), titleW), fg: sel ? T.bright : T.text, bg, b: sel },
+    main.push([
+      { t: sel ? " ▎" : "  ", fg: T.bright, bg },
+      { t: live ? "●" : " ", fg: T.live, bg },
+      { t: padEnd(stamp(s.updated), 21), fg: live ? T.live : T.muted, bg },
+      { t: padEnd(oneLine(s.title, 400), nameW), fg: sel ? T.bright : T.text, bg, b: sel },
       { t: " ", bg },
-      { t: padEnd(tildify(s.cwd), 28), fg: T.muted, bg },
-      { t: padStart(ago(s.updated), 9), fg: live ? T.live : T.muted, bg },
-      { t: padStart(s.size ? size(s.size) : "", 7), fg: T.faint, bg },
+      { t: "● ", fg: agentColor(s.agent), bg },
+      { t: padEnd(agentLabel(s.agent), 12), fg: T.text, bg },
+      { t: padEnd(tildify(s.cwd), projW), fg: T.muted, bg },
+      { t: padStart(size(s.size), 9), fg: T.faint, bg },
       { t: " ".repeat(W), bg },
     ])
   }
-  if (!shown.length)
-    lines.push([{ t: scanning.length ? "   looking for sessions…" : "   no sessions match", fg: T.muted }])
-  while (lines.length < H - 1) lines.push([])
-  const errs = errors.length ? [{ t: `  ⚠ ${errors.join("; ")}`, fg: T.error }] : []
-  lines.push([...keyHints([["↑↓", "move"], ["enter", "open"], ["/", "filter"], ["tab 0-9", "agent"], ["q", "quit"]]), ...errs])
+  if (!shown.length) main.push([{ t: scanning.length ? "   looking for sessions…" : "   No sessions match", fg: T.muted }])
+
+  const lines: Line[] = []
+  for (let y = 0; y < H - 1; y++) lines.push([...fit(side[y] ?? [], SW, T.panel), { t: "│", fg: T.border }, ...(main[y] ?? [])])
+  const errs: Line = errors.length ? [{ t: ` ⚠ ${errors.join("; ")}`, fg: T.error }] : []
+  lines.push([...keys([["↑↓", "move"], ["enter", "open"], ["/", "search"], ["tab", "agent"], ["q", "quit"]]), ...errs])
 
   const onMouseDown = (e: MouseEvent) => {
-    const row = e.y - 4 + top
-    if (e.y >= 4 && row < shown.length) {
+    if (e.x < SW) {
+      const i = e.y - 4
+      if (i >= 0 && i < nav.length) setNav(i)
+      return
+    }
+    if (e.y === 3) return setTyping(true)
+    const row = e.y - tableTop + top
+    if (e.y >= tableTop && row < shown.length) {
       if (row === cur && shown[row]) onOpen(shown[row]!)
       else setCursor(row)
     }
@@ -206,7 +234,7 @@ function Picker({ sessions, scanning, errors, onOpen, onQuit, state }: {
     const d = e.scroll?.direction === "up" ? -3 : e.scroll?.direction === "down" ? 3 : 0
     setCursor(Math.max(0, Math.min(shown.length - 1, cur + d)))
   }
-  return <Screen lines={lines.slice(0, H)} w={W} onMouseDown={onMouseDown} onMouseScroll={onMouseScroll} />
+  return <Screen lines={lines} w={W} onMouseDown={onMouseDown} onMouseScroll={onMouseScroll} />
 }
 
 // ====================================================================== trace
@@ -228,12 +256,13 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   const [query, setQuery] = useState("")
   const [matches, setMatches] = useState<Set<string>>(new Set())
   const [flash, setFlash] = useState("")
+  const [mode, setMode] = useState<ViewMode>("tree")
+  const [tab, setTab] = useState<DetailTab>("preview")
   const lastWrite = useRef(handle.lastWrite())
-  const topRef = useRef(0)
   const initialized = useRef(false)
+  const topRef = useRef(0)
 
   const root = handle.root
-  // span objects are replaced when a session is rebuilt, so UI state holds ids and re-resolves them
   const byId = useMemo(() => {
     const m = new Map<string, Span>()
     for (const sp of root.walk()) m.set(sp.id, sp)
@@ -246,10 +275,12 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
 
   if (!initialized.current) {
     initialized.current = true
+    expanded.add(root.id)
     const turns = root.children.filter((c) => c.kind === "turn")
     const last = turns[turns.length - 1]
     if (last) expanded.add(last.id)
   }
+  expanded.add(root.id) // the trace root stays open (its id survives rebuilds)
 
   const rows = useMemo(() => buildRows(st), [version, zoom, showHooks, expanded.size, root])
   const liveNow = Date.now() / 1000 - lastWrite.current < LIVE_WINDOW
@@ -264,18 +295,16 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
     return m
   }, [version, root])
 
-  // initial cursor: last turn (or end in follow mode)
   useEffect(() => {
-    const turns = rows.map((r, i) => [r, i] as const).filter(([r]) => r.sp.kind === "turn")
-    setCursor(follow ? rows.length - 1 : (turns[turns.length - 1]?.[1] ?? 0))
+    const idx = rows.map((r, i) => [r, i] as const).filter(([r]) => r.sp.kind === "turn")
+    setCursor(follow ? rows.length - 1 : (idx[idx.length - 1]?.[1] ?? 0))
   }, [])
 
-  // live polling
   useEffect(() => {
     const t = setInterval(() => {
-      const lw = handle.lastWrite()
-      if (lw !== lastWrite.current) {
-        lastWrite.current = lw
+      const lwr = handle.lastWrite()
+      if (lwr !== lastWrite.current) {
+        lastWrite.current = lwr
         if (handle.poll()) {
           setVersion((v) => v + 1)
           if (follow) {
@@ -292,7 +321,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
     return () => clearInterval(t)
   }, [handle, follow])
 
-  // when the rows change underneath (live update / rebuild) but the user didn't move, stay on the same span
+  // stay on the same span when rows change underneath without the user moving
   const selId = useRef<string | null>(null)
   const prevRows = useRef(rows)
   const prevCursor = useRef(cursor)
@@ -308,7 +337,8 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   prevCursor.current = cursor
   selId.current = rows[cur]?.sp.id ?? null
   const sel = rows[cur]?.sp
-  useEffect(() => setDetailTop(0), [sel?.id])
+
+  useEffect(() => setDetailTop(0), [sel?.id, tab])
   useEffect(() => {
     if (!flash) return
     const t = setTimeout(() => setFlash(""), 2500)
@@ -317,15 +347,16 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
 
   // ---------------- layout
   const meta = handle.meta()
-  const headerH = 2 + (meta.notes?.length ? 1 : 0)
-  const footerH = 1
-  const bodyH = Math.max(4, H - headerH - footerH)
-  const wide = W >= 140
-  const detailW = maxed ? W : wide ? Math.max(48, Math.min(96, Math.floor(W * 0.36))) : W
-  const treeW = maxed ? 0 : wide ? W - detailW - 1 : W
-  const treeH = maxed ? 0 : wide ? bodyH : Math.max(3, Math.floor(bodyH * 0.58))
-  const detailH = maxed ? bodyH : wide ? bodyH : bodyH - treeH - 1
-  const listH = Math.max(1, treeH - 1)
+  root.name = meta.title // the TRACE row is named like the session, not by its file id
+  const headerH = 3 + (meta.notes?.length ? 1 : 0)
+  const bodyH = Math.max(4, H - headerH - 1)
+  const wide = W >= 120
+  const leftW = maxed ? 0 : !wide ? W : mode === "timeline" ? Math.floor(W * 0.6) : Math.max(56, Math.min(100, Math.floor(W * 0.45)))
+  const detailW = maxed ? W : wide ? W - leftW - 1 : W
+  const treeH = maxed ? 0 : wide ? bodyH : Math.max(4, Math.floor(bodyH * 0.55))
+  const detailH = maxed ? bodyH : wide ? bodyH : bodyH - treeH
+  const listH = Math.max(1, treeH - 2)
+  const laneW = mode === "timeline" ? Math.max(12, Math.floor(leftW * 0.5)) : 0
 
   let top = topRef.current
   if (cur < top) top = cur
@@ -334,8 +365,8 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   topRef.current = top
 
   const detail = useMemo(
-    () => (sel ? detailLines(sel, Math.max(20, detailW - 3), now, maxed) : [[{ t: "no spans yet", fg: T.muted }]]),
-    [sel?.id, version, detailW, maxed, root],
+    () => (sel ? detailLines(sel, Math.max(30, detailW - 2), now, maxed, tab) : [[{ t: "no observations yet", fg: T.muted }]]),
+    [sel?.id, version, detailW, maxed, tab, root],
   )
   const dTop = Math.max(0, Math.min(detailTop, detail.length - (detailH - 1)))
 
@@ -349,23 +380,26 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
     else expanded.add(sp.id)
     bump()
   }
+  const toParent = () => {
+    const p = sel?.parent
+    if (!p || sel === zoom) return
+    const i = rows.findIndex((r) => r.sp === p)
+    if (i >= 0) move(i)
+  }
   const runSearch = (q: string) => {
     const ql = q.toLowerCase()
     const hits = new Set<string>()
-    if (ql) {
+    if (ql)
       for (const sp of zoom.walk()) {
-        if (sp.kind === "session") continue
         const hay = [sp.name, sp.attrs.prompt, sp.attrs.output, sp.attrs.text, sp.attrs.thinking, sp.attrs.input]
-          .map((v) => (v == null ? "" : typeof v === "string" ? v : JSON.stringify(v)))
-          .join("\n").toLowerCase()
+          .map((v) => (v == null ? "" : typeof v === "string" ? v : JSON.stringify(v))).join("\n").toLowerCase()
         if (hay.includes(ql)) {
           hits.add(sp.id)
           for (const a of sp.ancestors()) expanded.add(a.id)
         }
       }
-    }
     setMatches(hits)
-    setFlash(ql ? (hits.size ? `${hits.size} matches · n/N to cycle` : "no matches") : "")
+    setFlash(ql ? (hits.size ? `${hits.size} matches · n / N to cycle` : "no matches") : "")
     bump()
     if (hits.size) {
       const all = buildRows(st)
@@ -377,8 +411,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   const jumpMatch = (dir: 1 | -1) => {
     const idx = rows.map((r, i) => (matches.has(r.sp.id) ? i : -1)).filter((i) => i >= 0)
     if (!idx.length) return
-    const next = dir > 0 ? (idx.find((i) => i > cur) ?? idx[0]!) : ([...idx].reverse().find((i) => i < cur) ?? idx[idx.length - 1]!)
-    move(next)
+    move(dir > 0 ? (idx.find((i) => i > cur) ?? idx[0]!) : ([...idx].reverse().find((i) => i < cur) ?? idx[idx.length - 1]!))
   }
 
   useKeyboard((k: KeyEvent) => {
@@ -398,6 +431,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
       else if (k.name === "up" || s === "k") setStatsTop((t) => Math.max(0, t - 1))
       return
     }
+    if (s === "v") return setTab(tab === "preview" ? "json" : "preview")
     if (focus === "detail" || maxed) {
       const page = Math.max(1, detailH - 3)
       if (k.name === "down" || s === "j") return setDetailTop(dTop + 1)
@@ -409,7 +443,6 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
       if (k.name === "tab" || k.name === "escape" || s === "o" || s === "q" || k.name === "left" || s === "h") {
         setMaxed(false)
         setFocus("tree")
-        return
       }
       return
     }
@@ -439,17 +472,9 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
         if (zoomStack.length) return setZoomStack(zoomStack.slice(0, -1))
         return onBack()
       case "right":
-        if (sel && hasKids(sel, st) && !expanded.has(sel.id)) return toggle(sel, true)
-        return move(cur + 1)
-      case "left": {
-        if (sel && expanded.has(sel.id) && hasKids(sel, st)) return toggle(sel, false)
-        const p = sel?.parent
-        if (p && p !== zoom && p.kind !== "session") {
-          const i = rows.findIndex((r) => r.sp === p)
-          if (i >= 0) move(i)
-        }
-        return
-      }
+        return sel && hasKids(sel, st) && !expanded.has(sel.id) ? toggle(sel, true) : move(cur + 1)
+      case "left":
+        return sel && expanded.has(sel.id) && hasKids(sel, st) ? toggle(sel, false) : toParent()
     }
     if (k.ctrl && k.name === "d") return move(cur + Math.floor(listH / 2))
     if (k.ctrl && k.name === "u") return move(cur - Math.floor(listH / 2))
@@ -465,22 +490,16 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
       case " ":
         return toggle(sel)
       case "l":
-        if (sel && hasKids(sel, st) && !expanded.has(sel.id)) return toggle(sel, true)
-        return move(cur + 1)
-      case "h": {
-        if (sel && expanded.has(sel.id) && hasKids(sel, st)) return toggle(sel, false)
-        const p = sel?.parent
-        if (p && p !== zoom && p.kind !== "session") {
-          const i = rows.findIndex((r) => r.sp === p)
-          if (i >= 0) move(i)
-        }
-        return
-      }
+        return sel && hasKids(sel, st) && !expanded.has(sel.id) ? toggle(sel, true) : move(cur + 1)
+      case "h":
+        return sel && expanded.has(sel.id) && hasKids(sel, st) ? toggle(sel, false) : toParent()
       case "q":
         if (zoomStack.length) return setZoomStack(zoomStack.slice(0, -1))
         return onBack()
+      case "t":
+        return setMode(mode === "tree" ? "timeline" : "tree")
       case "e": {
-        const base = (sel && sel.turn()) ?? zoom
+        const base = (sel && sel.kind !== "session" && sel.turn()) || sel || zoom
         for (const x of base.walk()) if (x.children.length) expanded.add(x.id)
         return bump()
       }
@@ -490,6 +509,8 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
       case "c": {
         const t = sel?.turn()
         expanded.clear()
+        expanded.add(zoom.id)
+        expanded.add(root.id)
         bump()
         if (t) setTimeout(() => setCursor(buildRows({ ...st }).findIndex((r) => r.sp === t)), 0)
         return
@@ -517,7 +538,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
         return setStats(true)
       case "f":
         setFollow(!follow)
-        setFlash(follow ? "follow off" : "follow on · tracking the newest span")
+        setFlash(follow ? "follow off" : "follow on · tracking the newest observation")
         if (!follow) move(rows.length - 1)
         return
       case "H":
@@ -530,104 +551,101 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   const lines: Line[] = []
   const g = aggregate(zoom)
   const agentId = handle.ref.agent
-  const head: Line = [...badge(agentLabel(agentId), agentColor(agentId)), { t: "  " }, { t: meta.title, fg: T.bright, b: true }]
+  const crumbs: Line = [
+    { t: " Traces", fg: T.muted }, { t: "  ›  ", fg: T.ghost },
+    { t: "● ", fg: agentColor(agentId) }, { t: agentLabel(agentId), fg: T.text }, { t: "  ›  ", fg: T.ghost },
+    { t: meta.title, fg: T.bright, b: true },
+  ]
+  if (zoomStack.length) crumbs.push({ t: "  ›  ", fg: T.ghost }, { t: oneLine(zoom.name, 40), fg: T.agent })
   const chips: Line = []
-  if (liveNow) chips.push({ t: " ● LIVE ", fg: T.bg, bg: T.live, b: true }, { t: " " })
-  if (follow) chips.push({ t: " FOLLOW ", fg: T.bg, bg: T.warn, b: true }, { t: " " })
-  if (zoomStack.length) chips.push({ t: ` ZOOM ${oneLine(zoom.name, 30)} `, fg: T.bg, bg: T.agent, b: true }, { t: " " })
-  const chipsW = chips.reduce((a, s) => a + Bun.stringWidth(s.t), 0)
-  lines.push([...fit(head, Math.max(10, W - chipsW), T.bg), ...chips])
+  if (liveNow) chips.push({ t: " ● LIVE ", fg: T.live, bg: "#052e16", b: true }, { t: " " })
+  if (follow) chips.push({ t: " FOLLOW ", fg: T.warn, bg: T.warnBg, b: true }, { t: " " })
+  lines.push(spread(crumbs, chips, W))
   const turns = root.children.filter((c) => c.kind === "turn").length
-  const metaParts: Seg[] = []
-  const sep = { t: "  ·  ", fg: T.faint }
-  const addMeta = (t: string | undefined, fg = T.muted) => {
-    if (!t) return
-    if (metaParts.length) metaParts.push(sep)
-    metaParts.push({ t, fg })
-  }
-  addMeta(tildify(meta.cwd))
-  addMeta(meta.branch ? ` ${meta.branch}` : undefined)
-  addMeta(meta.model, T.llm)
-  addMeta(meta.version)
-  addMeta(`${turns} turns`, T.turn)
-  addMeta(`${g.llm} llm · Σ${fmtDur(g.llmTime)}`, T.llm)
-  addMeta(`${g.tool} tools · Σ${fmtDur(g.toolTime)}`, T.tool)
-  if (g.agent) addMeta(`${g.agent} subagents`, T.agent)
-  addMeta(`${humanTokens(g.tokens.output)} out tok`)
-  if (g.errors) addMeta(`${g.errors} errors`, T.error)
-  lines.push([{ t: " " }, ...metaParts])
-  if (meta.notes?.length) lines.push([{ t: " ⚠ ", fg: T.warn }, { t: meta.notes.join("   ·   "), fg: T.warn }])
+  const inTok = g.tokens.input + g.tokens.cacheRead + g.tokens.cacheWrite
+  const z0 = zoom.subtreeStart(), z1 = zoom.subtreeEnd()
+  const ps: Seg[][] = [
+    pill("Latency", z0 != null && z1 != null ? fmtDur(z1 - z0) : "—", T.bright),
+    pill("Turns", String(turns)),
+    pill("Generations", `${g.llm} · Σ${fmtDur(g.llmTime)}`, TYPE.llm!.fg),
+    pill("Tools", `${g.tool} · Σ${fmtDur(g.toolTime)}`, TYPE.tool!.fg),
+  ]
+  if (g.agent) ps.push(pill("Agents", String(g.agent), TYPE.agent!.fg))
+  ps.push(pill("Tokens", `${humanTokens(inTok)} → ${humanTokens(g.tokens.output)}`))
+  if (g.errors) ps.push(pill("Errors", String(g.errors), T.error))
+  if (meta.model) ps.push(pill("", meta.model, T.muted))
+  lines.push([{ t: " " }, ...joinPills(ps)])
+  const env: Seg[] = [{ t: " " + tildify(meta.cwd), fg: T.faint }]
+  if (meta.branch) env.push({ t: `   ${meta.branch}`, fg: T.faint })
+  if (meta.version) env.push({ t: `   ${meta.version}`, fg: T.faint })
+  lines.push(env)
+  if (meta.notes?.length) lines.push([{ t: " ⚠ ", fg: T.warn }, { t: meta.notes.join("   ·   "), fg: "#a16207" }])
 
   const body: Line[] = []
   if (stats) {
     body.push(...statsLines(zoom, W).slice(statsTop))
-    while (body.length < bodyH) body.push([])
   } else {
-    // tree panel
     const tree: Line[] = []
     if (!maxed) {
-      const cols = columns(treeW)
-      const ax = sel ? axis(sel, st, maxTurn, now) : null
-      const axisLabel = sel?.kind === "turn" && zoom.kind === "session" ? "turns scaled to the longest" : ""
-      tree.push([
-        { t: padEnd(" span", cols.name), fg: T.faint },
-        { t: " " + padStart("dur", cols.dur) + " " + padStart("start", cols.off) + "  ", fg: T.faint },
-        ...laneHeader(axisLabel ? null : ax, cols.lane, axisLabel),
-      ])
+      const tabBtn = (name: string, on: boolean): Seg => (on ? { t: ` ${name} `, fg: T.bright, bg: T.pill, b: true } : { t: ` ${name} `, fg: T.faint })
+      const toolbar: Line = [{ t: " " }, tabBtn("Tree", mode === "tree"), tabBtn("Timeline", mode === "timeline"), { t: "  t", fg: T.ghost }]
+      const searchSeg: Line = typing
+        ? [{ t: "⌕ ", fg: T.accent }, { t: query + "▏", fg: T.bright }, { t: " " }]
+        : matches.size ? [{ t: `⌕ ${query}  ${matches.size} hits `, fg: T.muted }] : [{ t: "⌕ search  / ", fg: T.ghost }]
+      tree.push(spread(toolbar, searchSeg, leftW))
+      if (mode === "tree") {
+        tree.push([{ t: padEnd("   Name", leftW - 21) + padStart("Tokens", 12) + padStart("Latency", 8) + " ", fg: T.faint }])
+      } else {
+        const ax = sel ? axis(sel, st, maxTurn, now) : null
+        tree.push([{ t: padEnd("   Name", leftW - laneW), fg: T.faint }, ...laneHeader(sel?.kind === "turn" && zoom.kind === "session" ? null : ax, laneW)])
+      }
       for (let i = top; i < Math.min(rows.length, top + listH); i++)
-        tree.push(rowLine(rows[i]!, st, cols, { selected: i === cur, match: matches.has(rows[i]!.sp.id), now, maxTurn }))
-      if (!rows.length) tree.push([{ t: "  no spans", fg: T.muted }])
+        tree.push(rowLine(rows[i]!, st, leftW, { selected: i === cur, match: matches.has(rows[i]!.sp.id), now, maxTurn, mode, laneW }))
+      if (!rows.length) tree.push([{ t: "  no observations", fg: T.muted }])
       while (tree.length < treeH) tree.push([])
     }
-    // detail panel
     const det: Line[] = []
-    const focusColor = focus === "detail" || maxed ? T.borderFocus : T.border
-    const scrollInfo = detail.length > detailH - 1 ? ` ${dTop + 1}-${Math.min(detail.length, dTop + detailH - 1)}/${detail.length} ` : ""
-    det.push([
-      { t: maxed ? "─ detail (o/esc to close) " : wide ? " detail " : "─ detail ", fg: focusColor, b: focus === "detail" },
-      { t: "─".repeat(Math.max(0, detailW - 24 - scrollInfo.length)), fg: T.border },
-      { t: scrollInfo, fg: T.muted },
-    ])
+    const focusC = focus === "detail" || maxed ? T.borderFocus : T.border
+    const scroll = detail.length > detailH - 1 ? ` ${dTop + 1}–${Math.min(detail.length, dTop + detailH - 1)} of ${detail.length} ` : ""
+    if (!wide && !maxed) det.push([{ t: "─".repeat(Math.max(0, W - scroll.length)), fg: focusC }, { t: scroll, fg: T.faint }])
+    else det.push(spread([{ t: maxed ? " Observation  (o / esc to close)" : " Observation", fg: focus === "detail" || maxed ? T.text : T.faint, b: true }], [{ t: scroll, fg: T.faint }], detailW))
     for (const l of detail.slice(dTop, dTop + detailH - 1)) det.push([{ t: " " }, ...l])
     while (det.length < detailH) det.push([])
-
     if (maxed) body.push(...det)
-    else if (wide) {
-      for (let i = 0; i < bodyH; i++)
-        body.push([...fit(tree[i] ?? [], treeW, T.bg), { t: "│", fg: focus === "detail" ? T.borderFocus : T.border }, ...(det[i] ?? [])])
-    } else {
-      body.push(...tree.slice(0, treeH))
-      body.push(...det)
-    }
+    else if (wide) for (let i = 0; i < bodyH; i++) body.push([...fit(tree[i] ?? [], leftW, T.bg), { t: "│", fg: focusC }, ...fit(det[i] ?? [], detailW, T.bg)])
+    else body.push(...tree.slice(0, treeH), ...det)
   }
+  while (body.length < bodyH) body.push([])
   lines.push(...body.slice(0, bodyH))
 
-  if (typing) lines.push([{ t: " / ", fg: T.bg, bg: T.accent, b: true }, { t: " " + query + "▏", fg: T.bright }, { t: "   enter search · esc cancel", fg: T.muted }])
+  if (typing) lines.push([{ t: " search ", fg: T.bg, bg: T.accent, b: true }, { t: " " + query + "▏", fg: T.bright }, { t: "    enter to search · esc to cancel", fg: T.faint }])
   else if (flash) lines.push([{ t: " " + flash, fg: T.accent }])
-  else if (stats) lines.push(keyHints([["j/k", "scroll"], ["esc", "close"]]))
-  else if (focus === "detail" || maxed) lines.push(keyHints([["j/k", "scroll"], ["space", "page"], ["g/G", "top/end"], ["tab/esc", "back to tree"]]))
-  else
-    lines.push(keyHints([["↑↓", "move"], ["⏎", "fold"], ["e", "expand"], ["c", "collapse"], ["z/x", "zoom"], ["/", "search"], ["tab", "detail"], ["o", "expand detail"], ["s", "stats"], ["f", "follow"], ["H", "hooks"], ["esc", "back"]]))
+  else if (stats) lines.push(keys([["j/k", "scroll"], ["esc", "close"]]))
+  else if (focus === "detail" || maxed) lines.push(keys([["j/k", "scroll"], ["space", "page"], ["v", "preview/json"], ["tab", "back to tree"]]))
+  else lines.push(keys([["↑↓", "move"], ["⏎", "fold"], ["t", "tree/timeline"], ["e", "expand"], ["z", "zoom"], ["/", "search"], ["tab", "detail"], ["v", "json"], ["o", "expand"], ["s", "stats"], ["f", "follow"], ["esc", "back"]]))
 
   const bodyY = headerH
   const onMouseDown = (e: MouseEvent) => {
     if (stats || maxed) return
-    const y = e.y - bodyY - 1
-    if (e.x < treeW || !wide) {
-      if (y >= 0 && y < listH && e.y - bodyY < treeH) {
-        const i = top + y
-        if (i < rows.length) {
-          setFocus("tree")
-          if (i === cur) toggle(rows[i]!.sp)
-          else setCursor(i)
-        }
-      } else if (!wide && e.y - bodyY >= treeH) setFocus("detail")
+    const y = e.y - bodyY
+    if (wide ? e.x < leftW : y < treeH) {
+      if (y === 0) {
+        if (e.x < 8) setMode("tree")
+        else if (e.x < 19) setMode("timeline")
+        return
+      }
+      const i = top + y - 2
+      if (y >= 2 && i < rows.length) {
+        setFocus("tree")
+        if (i === cur) toggle(rows[i]!.sp)
+        else setCursor(i)
+      }
     } else setFocus("detail")
   }
   const onMouseScroll = (e: MouseEvent) => {
     const d = e.scroll?.direction === "up" ? -3 : e.scroll?.direction === "down" ? 3 : 0
     if (stats) return setStatsTop((t) => Math.max(0, t + d))
-    const inDetail = maxed || (wide ? e.x > treeW : e.y - bodyY >= treeH)
+    const inDetail = maxed || (wide ? e.x > leftW : e.y - bodyY >= treeH)
     if (inDetail) setDetailTop(Math.max(0, dTop + d))
     else move(cur + d)
   }
@@ -637,45 +655,43 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
 function statsLines(root: Span, W: number): Line[] {
   const g = aggregate(root)
   const L: Line[] = []
-  const h = (t: string, c: string) => {
+  const section = (t: string) => {
     L.push([])
-    L.push([{ t: " " + t + " ", fg: T.bg, bg: c, b: true }])
+    L.push([{ t: " " + t, fg: T.bright, b: true }])
+    L.push([{ t: " " + "─".repeat(Math.max(0, W - 2)), fg: T.border }])
   }
+  L.push([])
   L.push([
-    { t: " ", fg: T.text }, { t: `${g.llm} LLM calls`, fg: T.llm, b: true }, { t: ` Σ ${fmtDur(g.llmTime)}   `, fg: T.muted },
-    { t: `${g.tool} tool calls`, fg: T.tool, b: true }, { t: ` Σ ${fmtDur(g.toolTime)}   `, fg: T.muted },
-    { t: `${g.agent} subagents   `, fg: T.agent }, { t: `${g.errors} errors`, fg: g.errors ? T.error : T.muted },
+    { t: " " }, ...joinPills([
+      pill("Generations", `${g.llm} · Σ${fmtDur(g.llmTime)}`, TYPE.llm!.fg), pill("Tools", `${g.tool} · Σ${fmtDur(g.toolTime)}`, TYPE.tool!.fg),
+      pill("Agents", String(g.agent), TYPE.agent!.fg), pill("Errors", String(g.errors), g.errors ? T.error : T.text),
+      pill("Output tokens", g.tokens.output.toLocaleString()), pill("Cache read", g.tokens.cacheRead.toLocaleString()),
+    ]),
   ])
-  L.push([{ t: ` tokens  out ${g.tokens.output.toLocaleString()} · reasoning ${g.tokens.reasoning.toLocaleString()} · in ${g.tokens.input.toLocaleString()} · cache read ${g.tokens.cacheRead.toLocaleString()} · cache write ${g.tokens.cacheWrite.toLocaleString()}`, fg: T.muted }])
-  h("TOOLS BY TOTAL TIME", T.tool)
+  section("Tools by total latency")
   const nameW = Math.min(36, Math.max(16, Math.floor(W * 0.25)))
   const maxTotal = Math.max(0.001, ...[...g.byTool.values()].map((t) => t.total))
-  const barW = Math.max(10, W - nameW - 50)
-  L.push([{ t: " " + padEnd("tool", nameW) + padStart("calls", 7) + padStart("err", 5) + padStart("total", 9) + padStart("p50", 8) + padStart("max", 8) + "  share", fg: T.faint }])
+  const barW = Math.max(10, W - nameW - 52)
+  L.push([{ t: " " + padEnd("Tool", nameW) + padStart("Calls", 7) + padStart("Errors", 8) + padStart("Total", 9) + padStart("p50", 8) + padStart("Max", 8) + "   Share", fg: T.muted }])
   for (const [name, t] of [...g.byTool].sort((a, b) => b[1].total - a[1].total)) {
     const d = [...t.durs].sort((a, b) => a - b)
-    const n = Math.max(1, Math.round((t.total / maxTotal) * barW))
     L.push([
-      { t: " " + padEnd(name, nameW), fg: T.tool },
-      { t: padStart(String(t.n), 7), fg: T.text },
-      { t: padStart(t.err ? String(t.err) : "", 5), fg: T.error },
-      { t: padStart(fmtDur(t.total), 9), fg: T.bright, b: true },
-      { t: padStart(fmtDur(d[Math.floor(d.length / 2)] ?? 0), 8), fg: T.muted },
-      { t: padStart(fmtDur(t.max), 8), fg: T.muted },
-      { t: "  " + "█".repeat(n), fg: T.tool },
+      { t: " " + padEnd(name, nameW), fg: TYPE.tool!.fg }, { t: padStart(String(t.n), 7), fg: T.text },
+      { t: padStart(t.err ? String(t.err) : "", 8), fg: T.error }, { t: padStart(fmtDur(t.total), 9), fg: T.bright, b: true },
+      { t: padStart(fmtDur(d[Math.floor(d.length / 2)] ?? 0), 8), fg: T.muted }, { t: padStart(fmtDur(t.max), 8), fg: T.muted },
+      { t: "   " + "█".repeat(Math.max(1, Math.round((t.total / maxTotal) * barW))), fg: TYPE.tool!.fg },
     ])
   }
-  h("SLOWEST SPANS", T.warn)
+  section("Slowest observations")
   const slow = [...root.walk()].filter((s) => (s.kind === "llm" || s.kind === "tool") && s.duration).sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0)).slice(0, 20)
   for (const s of slow)
     L.push([
-      { t: padStart(fmtDur(s.duration), 9), fg: T.bright, b: true },
-      { t: "  " + padEnd(s.kind, 6), fg: KIND_COLOR[s.kind] },
-      { t: padStart(s.turn() ? `turn ${s.turn()!.attrs.index}` : "", 9) + "  ", fg: T.faint },
-      { t: s.name, fg: T.text },
+      { t: padStart(fmtDur(s.duration), 9), fg: T.bright, b: true }, { t: "  " },
+      { t: ` ${padEnd(s.kind === "llm" ? "GEN" : "TOOL", 4)} `, fg: TYPE[s.kind]!.fg, bg: TYPE[s.kind]!.bg, b: true },
+      { t: padStart(s.turn() ? `turn ${s.turn()!.attrs.index}` : "", 10) + "  ", fg: T.faint }, { t: s.name, fg: T.text },
     ])
-  h("MODELS", T.llm)
-  for (const [m, n] of g.models) L.push([{ t: " " + padEnd(m, 40), fg: T.llm }, { t: padStart(String(n), 6), fg: T.text }])
+  section("Models")
+  for (const [m, n] of g.models) L.push([{ t: " " + padEnd(m, 44), fg: TYPE.llm!.fg }, { t: padStart(String(n), 6), fg: T.text }])
   return L
 }
 
@@ -696,7 +712,6 @@ function App({ initial, follow, only }: { initial?: SessionRef; follow: boolean;
     process.exit(0)
   }
 
-  // progressive discovery, one adapter per tick so the list fills in as it goes
   useEffect(() => {
     const queue = ADAPTERS.filter((a) => !only || only.includes(a.id))
     let cancelled = false
@@ -743,7 +758,7 @@ function App({ initial, follow, only }: { initial?: SessionRef; follow: boolean;
     return <Trace key={view.handle.ref.id} handle={view.handle} follow={follow} onBack={() => setView({ kind: "picker" })} />
   const msg: Line[] =
     view.kind === "loading"
-      ? [[], [{ t: "  loading ", fg: T.muted }, { t: view.ref.title, fg: T.bright, b: true }, { t: "  ·  " + agentLabel(view.ref.agent), fg: agentColor(view.ref.agent) }]]
+      ? [[], [{ t: "  Loading trace  ", fg: T.muted }, { t: "● ", fg: agentColor(view.ref.agent) }, { t: view.ref.title, fg: T.bright, b: true }]]
       : [[], ...view.msg.split("\n").slice(0, H - 3).map((l) => [{ t: "  " + l, fg: T.error }] as Line), [], [{ t: "  esc to go back", fg: T.muted }]]
   return <Screen lines={msg} w={W} />
 }
