@@ -1,3 +1,9 @@
+import { ADAPTERS } from "./adapters"
+import { buildDetail } from "./view/detail"
+import { buildRow, buildRun } from "./view/rows"
+import { detailText, rowText, runText } from "./view/text"
+import { flatten } from "./view/tree"
+
 import { fmtDur } from "./core/format"
 import type { SessionHandle } from "./core/session"
 import { Span, spanDuration } from "./core/span"
@@ -54,4 +60,24 @@ export function toJson(sp: Span): any {
     attrs: sp.attrs.images ? { ...sp.attrs, images: sp.attrs.images.map((i: any) => ({ mime: i.mime, bytes: Math.floor((i.b64.length * 3) / 4) })) } : sp.attrs,
     children: sp.children.map(toJson),
   }
+}
+
+// ------------------------------------------------------------------ spec output (the text surface)
+
+/** The run as every surface sees it: header and the fully expanded tree, as text or as spec JSON. */
+export function specOut(h: SessionHandle, o: { json: boolean; hooks: boolean; span?: string }): string {
+  const a = ADAPTERS.find((x) => x.id === h.ref.agent)!
+  const tree = { hooks: o.hooks }
+  if (o.span) {
+    const sp = [...h.root.walk()].find((s) => s.id === o.span || s.id.startsWith(o.span!))
+    if (!sp) throw new Error(`no span ${o.span}`)
+    const { spec } = buildDetail(sp)
+    return o.json ? JSON.stringify(spec, null, 2) : detailText(spec)
+  }
+  const run = buildRun(h.root, h.meta(), { id: a.id, label: a.label, color: a.color }, tree)
+  const all = new Set<string>()
+  for (const sp of h.root.walk()) all.add(sp.id)
+  const rows = flatten(h.root, all, tree).slice(1).map(({ sp, depth }) => ({ depth: depth - 1, row: buildRow(sp, tree) }))
+  if (o.json) return JSON.stringify({ run, rows }, null, 2)
+  return runText(run) + "\n" + rows.map(({ row, depth }) => `${rowText(row, depth)}  [${row.id}]`).join("\n")
 }

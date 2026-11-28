@@ -23,7 +23,7 @@ for (const hooks of [false, true]) {
         return { total: first.total, rows: out }
       }
       const shown = new Set<string>()
-      const stack = [ot.root.id]
+      const stack = [ot.run.root.id]
       while (stack.length) {
         const id = stack.pop()!
         const k = all(id)
@@ -33,7 +33,7 @@ for (const hooks of [false, true]) {
           shown.add(row.id)
           if (row.kids) {
             const sub = svc.children({ ...ses, span: row.id, hooks, limit: 1 })
-            if (sub.total !== row.kids || sub.rows.length === 0) note(`${r.agent}:${r.id} caret ${row.kind} ${row.name.slice(0, 40)} kids=${row.kids} total=${sub.total}`)
+            if (sub.total !== row.kids || sub.rows.length === 0) note(`${r.agent}:${r.id} caret ${row.kind} ${row.label.slice(0, 40)} kids=${row.kids} total=${sub.total}`)
             stack.push(row.id)
           }
         }
@@ -42,7 +42,7 @@ for (const hooks of [false, true]) {
         reveals++
         const rv = svc.reveal({ ...ses, span: id, hooks })
         if (rv.select !== id) { note(`${r.agent}:${r.id} reveal ${id} selected ${rv.select}`); continue }
-        if (rv.path[0] !== ot.root.id) note(`${r.agent}:${r.id} reveal ${id} path starts ${rv.path[0]}`)
+        if (rv.path[0] !== ot.run.root.id) note(`${r.agent}:${r.id} reveal ${id} path starts ${rv.path[0]}`)
         for (let i = 0; i < rv.path.length; i++) {
           const next = i + 1 < rv.path.length ? rv.path[i + 1] : id
           if (rv.kids[i]!.span !== rv.path[i]) note(`${r.agent}:${r.id} reveal kids misaligned`)

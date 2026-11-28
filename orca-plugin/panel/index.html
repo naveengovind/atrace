@@ -158,10 +158,10 @@ h1, h2, h3, h4, p { margin: 0; }
 .step .ic { color: var(--kc); }
 .llm { --kc: var(--k-model); } .k-model { color: var(--k-model); }
 .k-shell { --kc: var(--k-shell); } .k-read { --kc: var(--k-read); } .k-edit { --kc: var(--k-edit); } .k-search { --kc: var(--k-search); }
-.k-web { --kc: var(--k-web); } .k-agent { --kc: var(--k-agent); } .k-plan { --kc: var(--k-plan); } .k-other { --kc: var(--k-other); } .k-hook { --kc: var(--k-hook); } .k-event { --kc: var(--k-event); }
+.k-web { --kc: var(--k-web); } .k-agent { --kc: var(--k-agent); } .k-plan { --kc: var(--k-plan); } .k-other { --kc: var(--k-other); } .k-hook { --kc: var(--k-hook); } .k-event { --kc: var(--k-event); } .k-user, .k-turn, .k-session { --kc: var(--k-event); }
 .step.tool:has(.k-shell), .step.server:has(.k-shell) { --kc: var(--k-shell); } .step:has(.k-read) { --kc: var(--k-read); } .step:has(.k-edit) { --kc: var(--k-edit); }
 .step:has(.k-search) { --kc: var(--k-search); } .step:has(.k-web) { --kc: var(--k-web); } .step:has(.k-agent) { --kc: var(--k-agent); }
-.step:has(.k-plan) { --kc: var(--k-plan); } .step:has(.k-hook) { --kc: var(--k-hook); } .step:has(.k-event) { --kc: var(--k-event); }
+.step:has(.k-plan) { --kc: var(--k-plan); } .step:has(.k-hook) { --kc: var(--k-hook); } .step:has(.k-event) { --kc: var(--k-event); } .step:has(.k-user) { --kc: var(--k-event); }
 .say, .act, .event-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .say.thinking { color: var(--muted); font-style: italic; }
 .quiet, .say.quiet { color: var(--muted); }
@@ -190,7 +190,8 @@ h1, h2, h3, h4, p { margin: 0; }
 .head-facts { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px 16px; margin: 12px 0 0; }
 .head-facts dt { font-size: 11.5px; color: var(--muted); }
 .head-facts dd { margin: 0; font-weight: 500; }
-.c-bad, .c-error { color: var(--bad); } .c-warn { color: var(--warn); } .c-ok { color: var(--good); } .c-llm { color: var(--k-model); } .c-agent { color: var(--k-agent); }
+.c-bad, .c-error { color: var(--bad); } .c-warn { color: var(--warn); } .c-ok { color: var(--good); } .c-llm { color: var(--k-model); } .c-agent { color: var(--k-agent); } .c-accent { color: var(--k-model); }
+.skew { margin: 0; border-bottom: 1px solid var(--rule); }
 
 .sec { margin-top: 20px; }
 .sec > h3, .sec > summary { font-size: 13px; font-weight: 600; margin-bottom: 8px; }

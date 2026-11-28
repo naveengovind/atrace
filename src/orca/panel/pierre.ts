@@ -15,11 +15,13 @@ export function isLight(): boolean {
  * Render a unified diff into `host`. Patches without file headers get a synthetic one named `name`
  * (its extension picks the language). Throws if the patch can't be parsed, so callers can fall back.
  */
-export function pierreDiff(host: HTMLElement, diff: string, opts: { name?: string; numbers: boolean }) {
+export function pierreDiff(host: HTMLElement, diff: string, opts: { name?: string; lang?: string; numbers: boolean }) {
   const name = opts.name || "file"
   const patch = /^--- /m.test(diff) ? diff : `--- a/${name}\n+++ b/${name}\n${diff}`
   const fileDiff = getSingularPatch(patch)
   if (!fileDiff?.hunks?.length) throw new Error("empty diff")
+  // a name without an extension can't pick a language: use the one the spec carries
+  if (opts.lang && !/\.[A-Za-z0-9]+$/.test(fileDiff.name)) (fileDiff as { lang?: string }).lang = opts.lang
   const view = new FileDiff({
     theme: { dark: "pierre-dark", light: "pierre-light" },
     themeType: isLight() ? "light" : "dark",

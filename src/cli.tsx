@@ -3,7 +3,7 @@ import { parseArgs } from "node:util"
 import { existsSync } from "node:fs"
 import { ADAPTERS, adapterFor, discoverAll } from "./adapters"
 import type { AgentId, SessionRef } from "./core/session"
-import { dumpText, toJson } from "./dump"
+import { dumpText, specOut, toJson } from "./dump"
 import { oneLine, tildify } from "./core/format"
 
 const HELP = `atrace — trace waterfall for coding-agent sessions
@@ -15,6 +15,7 @@ usage:
   atrace --list               list sessions
   atrace --dump <id>          print the span tree as text      (--depth N)
   atrace --json <id>          print the span tree as JSON
+  atrace --spec <id>          print the run as the UI shows it   (--json for the spec, --span <id> for one step, --hooks)
   atrace -a codex,claude …    limit to some agents
 
 agents: ${ADAPTERS.map((a) => a.id).join(", ")}`
@@ -27,6 +28,9 @@ const { values, positionals } = parseArgs({
     follow: { type: "boolean", short: "f" },
     list: { type: "boolean" },
     dump: { type: "boolean" },
+    spec: { type: "boolean" },
+    span: { type: "string" },
+    hooks: { type: "boolean" },
     json: { type: "boolean" },
     depth: { type: "string" },
     agent: { type: "string", short: "a" },
@@ -40,7 +44,7 @@ if (values.help) {
 }
 
 const only = values.agent ? (values.agent.split(",").map((s) => s.trim()) as AgentId[]) : undefined
-const needList = values.list || values.latest || positionals.length > 0 || values.dump || values.json
+const needList = values.list || values.latest || positionals.length > 0 || values.dump || values.json || values.spec
 
 let refs: SessionRef[] = []
 if (needList) {
@@ -67,6 +71,17 @@ else if (positionals[0]) {
     console.error(`session not found: ${q}`)
     process.exit(1)
   }
+}
+
+if (values.spec) {
+  if (!target) {
+    console.error("--spec needs a session (id prefix, path, or -l)")
+    process.exit(1)
+  }
+  const h = adapterFor(target.agent).open(target)
+  h.poll()
+  console.log(specOut(h, { json: !!values.json, hooks: !!values.hooks, span: values.span }))
+  process.exit(0)
 }
 
 if (values.dump || values.json) {

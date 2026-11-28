@@ -1,6 +1,9 @@
 /** Run the block builder over every span of every session: no exceptions, every diff well-formed, no image bytes in JSON. */
 import { ADAPTERS } from "../src/adapters"
-import { observationCards, observationJson, validDiff } from "../src/ui/blocks"
+import { buildDetail, rawJson } from "../src/view/detail"
+import { validDiff } from "../src/view/diffs"
+import type { Block } from "../src/view/spec"
+const allBlocks = (bs: Block[]): Block[] => bs.flatMap((b) => (b.k === "fold" ? [b, ...allBlocks(b.blocks)] : [b]))
 function checkDiff(d: string): string | null {
   const lines = d.split("\n")
   let i = lines.findIndex((l) => l.startsWith("@@"))
@@ -30,11 +33,11 @@ for (const a of ADAPTERS) {
     for (const sp of h.root.walk()) {
       spans++
       try {
-        for (const full of [false, true]) for (const c of observationCards(sp, null, full)) for (const b of c.blocks) {
-          if (b.k === "diff") { diffs++; const e = validDiff(b.diff) ? null : checkDiff(b.diff) ?? "invalid"; if (e && badDiff.length < 5) badDiff.push(`${r.id.slice(0, 8)} ${sp.attrs.tool}: ${e}`) }
+        for (const full of [false, true]) for (const c of buildDetail(sp, { full }).spec.sections) for (const b of allBlocks(c.blocks)) {
+          if (b.k === "diff") { diffs++; const e = validDiff(b.patch) ? null : checkDiff(b.patch) ?? "invalid"; if (e && badDiff.length < 5) badDiff.push(`${r.id.slice(0, 8)} ${sp.attrs.tool}: ${e}`) }
           if (b.k === "image") images++
         }
-        const j = observationJson(sp, null, false)
+        const j = rawJson(sp, null, false)
         if (/"b64"|data:image\//.test(j)) jsonImg++
       } catch (e: any) { if (exc++ < 3) console.log("  EXC", a.id, r.id.slice(0, 8), sp.kind, e.message) }
     }

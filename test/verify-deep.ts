@@ -2,7 +2,7 @@
 import { ADAPTERS } from "../src/adapters"
 import { rowLine, buildRows } from "../src/ui/tree"
 import { detailHeader } from "../src/ui/detail"
-import { observationCards, observationJson } from "../src/ui/blocks"
+import { buildDetail } from "../src/view/detail"
 import { fmtDur } from "../src/core/format"
 const only = process.argv[2]?.split(",")
 for (const a of ADAPTERS) {
@@ -21,7 +21,7 @@ for (const a of ADAPTERS) {
     }
     try {
       const rows = buildRows(st)
-      for (const row of rows) { rowLine(row, st, 80, { selected: false, match: false, now: null, maxTurn: 60, mode: "tree", laneW: 0 }); rowLine(row, st, 100, { selected: true, match: false, now: null, maxTurn: 60, mode: "timeline", laneW: 50 }); detailHeader(row.sp, 70, null, "preview"); observationCards(row.sp, null, false); observationJson(row.sp, null, false) }
+      for (const row of rows) { rowLine(row, st, 80, { selected: false, match: false, now: null, maxTurn: 60, mode: "tree", laneW: 0 }); rowLine(row, st, 100, { selected: true, match: false, now: null, maxTurn: 60, mode: "timeline", laneW: 50 }); detailHeader(buildDetail(row.sp).spec, 70, "preview"); buildDetail(row.sp, { raw: true }) }
     } catch (e: any) { renderErr.push(`${r.id.slice(0, 10)}: ${e.message}`) }
   }
   console.log(`${a.id.padEnd(11)} llm>10m=${longLlm.length} llmBeforeTurn=${beforeTurn.length} agentSpans=${agents} renderErrors=${renderErr.length} longestTurn=${fmtDur(longest.d)} (${longest.s})`)

@@ -50,6 +50,31 @@ Databases belonging to other programs are opened so that atrace never creates fi
 (`core/sqlite.ts`). With WAL and its `-shm` present: a normal read-only open. With WAL but no
 `-shm`: the WAL is replayed into an in-memory copy. Otherwise: `immutable=1`.
 
+### One UI spec, many surfaces
+
+```
+Span tree ──▶ view/ (builders) ──▶ UI spec (plain JSON) ──▶ surfaces/
+              tree   which spans are rows        RowSpec, RunSpec,        dom   → Orca panel (any web surface)
+              rows   labels, status, timing      DetailSpec: sections     ui/   → terminal app (OpenTUI)
+              detail sections, facts, blocks    of typed blocks          text  → --spec, fallback for all
+```
+
+Everything about *what* to show is decided once, in `src/view`: which spans are rows (quick hooks
+hidden, a subagent folded into the tool that started it), each row's words and status, and each
+step's title, facts and sections (Reasoning, Response, Tool calls, What it received, Command, Change,
+Output, Prompt, Where the time went, Details). Surfaces only translate the spec into their medium.
+The schema is `src/view/spec.ts`: JSON only, no colors or key bindings (tones, icons, languages and
+paths instead), actions as data, sections switched on by `id`.
+
+- **Add a surface:** render `RunSpec`, `RowSpec` and `DetailSpec`. Start from `view/text.ts` (the
+  reference translation, ~70 lines) or `surfaces/dom/render.ts` for anything with a DOM. Use the
+  tree model in `view/tree.ts` for expansion, and `blockText()` for any block kind you don't draw yet.
+- **Add a block kind:** add it to `Block` in `spec.ts`, then `view/text.ts` and `view/validate.ts`.
+  The other surfaces use exhaustive switches, so they fail to compile until they handle it.
+- **Check it:** `bun test/verify-spec.ts` builds every span of every session twice and checks the
+  specs are identical, survive a JSON round-trip and validate. `atrace --spec <id>` prints a run as
+  text (`--json` for the raw spec, `--span <id>` for one step).
+
 ## Keys
 
 The layout follows Langfuse-style trace views: TRACE → SPAN (turn) → GENERATION / TOOL / AGENT / EVENT

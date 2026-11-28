@@ -2,8 +2,11 @@
 import { RGBA, SyntaxStyle, TextAttributes, type ScrollBoxRenderable } from "@opentui/core"
 import { useRenderer } from "@opentui/react"
 import { memo, useMemo, type Ref } from "react"
+import type { ImageRef } from "../core/format"
 import { Span } from "../core/span"
-import { observationCards, observationJson, type Block, type Card } from "./blocks"
+import { buildDetail } from "../view/detail"
+import type { Block, Section, Tone } from "../view/spec"
+import { blockText } from "../view/text"
 import { detailHeader, type DetailTab } from "./detail"
 import { LineView, fit } from "./lines"
 import { HLJS_STYLES, highlight } from "./highlight"
@@ -40,42 +43,64 @@ function useSyntax(): SyntaxStyle {
   return cachedStyle
 }
 
-const ROLE: Record<string, string> = {
-  user: TYPE.turn!.fg, assistant: TYPE.llm!.fg, reasoning: T.muted, tool: TYPE.tool!.fg, "tool calls": TYPE.tool!.fg,
-  error: T.error, added: T.ok, deleted: T.error, modified: T.warn, command: TYPE.hook!.fg,
-}
 
 export type ImageProtocol = "auto" | "blocks" | "kitty"
 
-function BlockView({ b, first, style, width, imageProtocol }: { b: Block; first: boolean; style: SyntaxStyle; width: number; imageProtocol: ImageProtocol }) {
+/** Only filetypes whose tree-sitter parsers ship with OpenTUI (anything else would try a download). */
+type Filetype = "typescript" | "typescriptreact" | "javascript" | "markdown" | "zig"
+function filetypeOf(path: string | undefined, lang: string | undefined): Filetype | undefined {
+  const ext = path?.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1]
+  switch (ext) {
+    case "ts": case "mts": case "cts": return "typescript"
+    case "tsx": return "typescriptreact"
+    case "js": case "mjs": case "cjs": case "jsx": case "json": case "jsonc": return "javascript"
+    case "md": case "mdx": case "markdown": return "markdown"
+    case "zig": return "zig"
+  }
+  if (!ext) {
+    if (lang === "typescript") return "typescript"
+    if (lang === "javascript" || lang === "json") return "javascript"
+    if (lang === "markdown") return "markdown"
+  }
+  return undefined
+}
+
+const TONE_FG: Record<Tone, string> = { default: T.text, muted: T.muted, accent: TYPE.llm!.fg, good: T.ok, warn: T.warn, bad: T.error }
+const fgOf = (t: Tone | undefined, d: string = T.text) => (t ? TONE_FG[t] : d)
+
+interface BlockProps { b: Block; first: boolean; style: SyntaxStyle; width: number; imageProtocol: ImageProtocol; assets: Map<string, ImageRef> }
+
+function BlockView({ b, first, style, width, imageProtocol, assets }: BlockProps) {
   switch (b.k) {
-    case "md":
-      return <markdown content={b.text} syntaxStyle={style} fg={b.muted ? T.muted : T.text} conceal />
+    case "markdown":
+      return <markdown content={b.text} syntaxStyle={style} fg={fgOf(b.tone)} conceal />
     case "text":
       return (
-        <text wrapMode="word" fg={b.fg === "muted" ? T.muted : (b.fg ?? T.text)} attributes={b.italic ? TextAttributes.ITALIC : undefined}>
+        <text wrapMode="word" fg={fgOf(b.tone)} attributes={b.italic ? TextAttributes.ITALIC : undefined}>
           {b.text}
         </text>
       )
-    case "role":
+    case "heading":
       return (
         <text marginTop={first ? 0 : 1} wrapMode="none">
-          <span fg={b.error ? T.error : (ROLE[b.role] ?? T.muted)} attributes={TextAttributes.BOLD}>{b.role}</span>
-          {b.name ? <span fg={T.muted}>{"  " + b.name}</span> : null}
+          <span fg={fgOf(b.tone, T.muted)} attributes={TextAttributes.BOLD}>{b.text}</span>
+          {b.detail ? <span fg={T.muted}>{"  " + b.detail}</span> : null}
         </text>
       )
     case "code": {
-      const fg = b.tone === "error" ? T.error : b.tone === "cmd" ? T.bright : T.text
+      const bad = b.tone === "bad"
+      const fg = bad ? T.error : T.text
       const wrap = b.wrap ? "word" : "none"
-      const styled = !b.ft && b.lang && b.tone !== "error" ? highlight(b.text, b.lang, style) : null
-      const body = b.ft
-        ? <code content={b.text} filetype={b.ft} syntaxStyle={style} wrapMode={wrap} fg={fg} />
+      const ft = bad ? undefined : filetypeOf(b.path, b.lang)
+      const styled = !ft && b.lang && !bad ? highlight(b.text, b.lang, style) : null
+      const body = ft
+        ? <code content={b.text} filetype={ft} syntaxStyle={style} wrapMode={wrap} fg={fg} />
         : <text content={styled ?? b.text} wrapMode={wrap} fg={fg} />
       return (
         <box backgroundColor={T.code} paddingLeft={1} paddingRight={1} flexDirection="row" marginTop={0}>
-          {b.label ? <text fg={T.faint}>{b.label + " "}</text> : null}
-          {b.numbers ? (
-            <line-number fg={T.ghost} minWidth={3} paddingRight={1} showLineNumbers lineNumberOffset={b.offset ?? 0} flexGrow={1}>
+          {b.prompt ? <text fg={T.faint}>{b.prompt + " "}</text> : null}
+          {b.lineNumbers ? (
+            <line-number fg={T.ghost} minWidth={3} paddingRight={1} showLineNumbers lineNumberOffset={(b.firstLine ?? 1) - 1} flexGrow={1}>
               {body}
             </line-number>
           ) : (
@@ -88,57 +113,89 @@ function BlockView({ b, first, style, width, imageProtocol }: { b: Block; first:
       return (
         <box backgroundColor={T.code}>
           <diff
-            diff={b.diff} view="unified" filetype={b.ft} syntaxStyle={style} showLineNumbers={b.numbers} wrapMode="none"
+            diff={b.patch} view="unified" filetype={filetypeOf(b.path, b.lang)} syntaxStyle={style} showLineNumbers={b.lineNumbers} wrapMode="none"
             fg={T.text} lineNumberFg={T.ghost} addedBg="#0b2a17" removedBg="#2e0f0f" addedContentBg="#0b2a17" removedContentBg="#2e0f0f"
             contextBg={T.code} contextContentBg={T.code} addedSignColor={T.ok} removedSignColor={T.error}
             addedLineNumberBg="#0b2a17" removedLineNumberBg="#2e0f0f"
           />
         </box>
       )
-    case "kv": {
-      const kw = Math.min(20, Math.max(8, ...b.rows.map((r) => r[0].length + 2)))
+    case "facts": {
+      const kw = Math.min(20, Math.max(8, ...b.rows.map((r) => r.label.length + 2)))
       return (
         <box flexDirection="column">
-          {b.rows.map(([k, v, c], i) => (
+          {b.rows.map((r, i) => (
             <box key={i} flexDirection="row">
-              <text fg={T.muted} width={kw} wrapMode="none">{k}</text>
-              <text flexGrow={1} wrapMode="word" fg={c === "error" ? T.error : c === "warn" ? T.warn : c && TYPE[c] ? TYPE[c]!.fg : T.text}>{v}</text>
+              <text fg={T.muted} width={kw} wrapMode="none">{r.label}</text>
+              <text flexGrow={1} wrapMode="word" fg={fgOf(r.tone)}>{r.value}</text>
             </box>
           ))}
         </box>
       )
     }
-    case "image":
-      return <ImageBlock b64={b.img.b64} mime={b.img.mime} width={width} protocol={imageProtocol} />
+    case "image": {
+      const img = assets.get(b.asset)
+      return img ? <ImageBlock b64={img.b64} mime={img.mime} width={width} protocol={imageProtocol} /> : <text fg={T.faint}>{`[image ${b.mime}]`}</text>
+    }
     case "todo":
       return (
         <box flexDirection="column">
-          {b.items.map((t, i) => {
-            const done = /complete|done/i.test(t.status)
-            const doing = /progress|active/i.test(t.status)
-            return (
-              <text key={i} wrapMode="word">
-                <span fg={done ? T.ok : doing ? T.warn : T.faint}>{done ? "☑ " : doing ? "◐ " : "☐ "}</span>
-                <span fg={done ? T.muted : T.text} attributes={done ? TextAttributes.STRIKETHROUGH : doing ? TextAttributes.BOLD : undefined}>{t.text}</span>
-              </text>
-            )
-          })}
-        </box>
-      )
-    case "calls":
-      return (
-        <box flexDirection="column">
-          {b.items.map((c, i) => (
-            <text key={i} wrapMode="none">
-              <span fg={c.error ? T.error : TYPE.tool!.fg}>{"▸ "}</span>
-              <span fg={c.error ? T.error : T.bright} attributes={TextAttributes.BOLD}>{c.name}</span>
-              <span fg={T.muted}>{c.summary ? "  " + c.summary : ""}</span>
+          {b.items.map((t, i) => (
+            <text key={i} wrapMode="word">
+              <span fg={t.state === "done" ? T.ok : t.state === "doing" ? T.warn : T.faint}>{t.state === "done" ? "☑ " : t.state === "doing" ? "◐ " : "☐ "}</span>
+              <span fg={t.state === "done" ? T.muted : T.text} attributes={t.state === "done" ? TextAttributes.STRIKETHROUGH : t.state === "doing" ? TextAttributes.BOLD : undefined}>{t.text}</span>
             </text>
           ))}
         </box>
       )
+    case "links":
+      return (
+        <box flexDirection="column">
+          {b.items.map((c, i) => (
+            <text key={i} wrapMode="none">
+              <span fg={c.tone === "bad" ? T.error : TYPE.tool!.fg}>{"▸ "}</span>
+              <span fg={c.tone === "bad" ? T.error : T.bright} attributes={TextAttributes.BOLD}>{c.label}</span>
+              <span fg={T.muted}>{c.detail ? "  " + c.detail : ""}</span>
+            </text>
+          ))}
+        </box>
+      )
+    case "command":
+      return (
+        <text wrapMode="word">
+          <span fg={TYPE.turn!.fg} attributes={TextAttributes.BOLD}>{b.name}</span>
+          <span fg={T.text}>{b.args ? " " + b.args : ""}</span>
+        </text>
+      )
+    case "fold":
+      return (
+        <box flexDirection="column" marginTop={first ? 0 : 1}>
+          <text wrapMode="none">
+            <span fg={fgOf(b.tone, T.muted)} attributes={TextAttributes.BOLD}>{b.title}</span>
+          </text>
+          <box flexDirection="column" paddingLeft={2}>
+            {b.blocks.map((c, i) => (
+              <BlockView key={i} b={c} first={i === 0} style={style} width={width - 2} imageProtocol={imageProtocol} assets={assets} />
+            ))}
+          </box>
+        </box>
+      )
+    case "bars":
     case "more":
-      return <text fg={T.faint} attributes={TextAttributes.ITALIC}>{b.text}</text>
+      // plain-text translation is exactly what a terminal wants for these; "more" adds this surface's key
+      return (
+        <box flexDirection="column">
+          {blockText(b).map((l, i) => (
+            <text key={i} wrapMode="none" fg={b.k === "more" ? T.faint : T.text} attributes={b.k === "more" ? TextAttributes.ITALIC : undefined}>
+              {b.k === "more" ? `${l}  (o to expand)` : l}
+            </text>
+          ))}
+        </box>
+      )
+    default: {
+      const unknown: never = b
+      return <text fg={T.muted}>{blockText(unknown as Block).join("\n")}</text>
+    }
   }
 }
 
@@ -182,15 +239,17 @@ function ImageBlock({ b64, mime, width, protocol }: { b64: string; mime: string;
   )
 }
 
-function CardView({ c, style, width, imageProtocol }: { c: Card; style: SyntaxStyle; width: number; imageProtocol: ImageProtocol }) {
+/** A section as a titled card; collapsible sections are shown open (a terminal pane scrolls instead). */
+function SectionView({ s: sec, style, width, imageProtocol, assets }: { s: Section; style: SyntaxStyle; width: number; imageProtocol: ImageProtocol; assets: Map<string, ImageRef> }) {
+  const bad = sec.tone === "bad"
   return (
     <box
-      border borderStyle="rounded" borderColor={c.tone === "error" ? "#7f1d1d" : T.border}
-      title={` ${c.title} `} titleAlignment="left" titleColor={c.tone === "error" ? T.error : T.text}
+      border borderStyle="rounded" borderColor={bad ? "#7f1d1d" : T.border}
+      title={` ${sec.title}${sec.note ? ` · ${sec.note}` : ""} `} titleAlignment="left" titleColor={bad ? T.error : T.text}
       flexDirection="column" paddingLeft={1} paddingRight={1} marginBottom={1} flexShrink={0} gap={0}
     >
-      {c.blocks.map((b, i) => (
-        <BlockView key={i} b={b} first={i === 0} style={style} width={width - 4} imageProtocol={imageProtocol} />
+      {sec.blocks.map((b, i) => (
+        <BlockView key={i} b={b} first={i === 0} style={style} width={width - 4} imageProtocol={imageProtocol} assets={assets} />
       ))}
     </box>
   )
@@ -211,11 +270,8 @@ interface Props {
 
 export const DetailView = memo(function DetailView({ sp, sig, now, width, height, tab, full, focused, imageProtocol, scrollRef }: Props) {
   const style = useSyntax()
-  const cards = useMemo<Card[]>(
-    () => (tab === "json" ? [{ title: "Observation", blocks: [{ k: "code", text: observationJson(sp, now, full), ft: "javascript" }] }] : observationCards(sp, now, full)),
-    [sp.id, sig, tab, full],
-  )
-  const header = detailHeader(sp, width - 2, now, tab)
+  const built = useMemo(() => buildDetail(sp, { now, full, raw: tab === "json" }), [sp.id, sig, tab, full])
+  const header = detailHeader(built.spec, width - 2, tab)
   return (
     <box flexDirection="column" width={width} height={height} backgroundColor={T.bg}>
       <text wrapMode="none" fg={focused ? T.text : T.faint} attributes={TextAttributes.BOLD} flexShrink={0}>
@@ -238,8 +294,8 @@ export const DetailView = memo(function DetailView({ sp, sig, now, width, height
           scrollbarOptions: { trackOptions: { foregroundColor: focused ? T.borderFocus : T.ghost, backgroundColor: T.bg } },
         }}
       >
-        {cards.map((c, i) => (
-          <CardView key={i} c={c} style={style} width={width - 3} imageProtocol={imageProtocol} />
+        {built.spec.sections.map((sec, i) => (
+          <SectionView key={i} s={sec} style={style} width={width - 3} imageProtocol={imageProtocol} assets={built.assets} />
         ))}
       </scrollbox>
     </box>

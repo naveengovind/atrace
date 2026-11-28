@@ -4,6 +4,7 @@ import type { Line, Seg } from "./lines"
 import { padEnd, padStart, width } from "./lines"
 import { SHORT, T, TYPE } from "./theme"
 import { flatten, isQuickHook, kidsOf, QUICK_HOOK_S } from "../view/tree"
+import { buildRow } from "../view/rows"
 
 export interface Row {
   sp: Span
@@ -99,22 +100,10 @@ export function badge(kind: string, short = true): Seg {
   return { t: ` ${short ? padEnd(SHORT[kind] ?? kind, 5) : ty.label} `, fg: ty.fg, bg: ty.bg, b: true }
 }
 
-/** Display name for a row (tool name and argument split out). */
-export function displayName(sp: Span): { main: string; sub: string } {
-  if (sp.kind === "session") return { main: sp.name, sub: "" }
-  if (sp.kind === "llm") {
-    const calls: string[] = sp.attrs.calls ?? []
-    return {
-      main: String(sp.attrs.model ?? sp.name).split("/").pop()!.replace(/^claude-/, ""),
-      sub: calls.length ? `→ ${calls.slice(0, 3).join(", ")}${calls.length > 3 ? "…" : ""}` : "→ reply",
-    }
-  }
-  if (sp.kind === "turn") {
-    const m = sp.name.match(/^(Turn \d+) · (.*)$/s)
-    return m ? { main: m[1]!, sub: m[2]! } : { main: sp.name, sub: "" }
-  }
-  const i = sp.name.indexOf(" · ")
-  return i < 0 ? { main: sp.name, sub: "" } : { main: sp.name.slice(0, i), sub: sp.name.slice(i + 3) }
+/** Display name for a row: the shared row spec's label and detail (same words as every other surface). */
+export function displayName(sp: Span, st?: TreeState, now: number | null = null): { main: string; sub: string } {
+  const r = buildRow(sp, { hooks: st?.showHooks ?? false, now })
+  return { main: r.label, sub: r.detail ?? "" }
 }
 
 function tokensShort(sp: Span): string {
@@ -146,7 +135,7 @@ export function rowLine(r: Row, st: TreeState, w: number, o: RowOpts): Line {
     badge(sp.kind),
     { t: " ", bg },
   ]
-  const { main, sub } = displayName(sp)
+  const { main, sub } = displayName(sp, st, o.now)
   const nameFg = sp.error ? T.error : o.selected ? T.bright : T.text
   const name: Seg[] = [{ t: main, fg: nameFg, bg, b: sp.kind === "turn" || sp.kind === "session" || o.selected, u: o.match }]
   if (sub) name.push({ t: "  " + sub, fg: o.selected ? T.text : T.muted, bg, u: o.match })

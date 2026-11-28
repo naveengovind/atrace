@@ -6,26 +6,6 @@ import { homedir as homedir2 } from "node:os";
 // src/core/format.ts
 import { homedir } from "node:os";
 var HOME = homedir();
-function fmtDur(sec) {
-  if (sec == null || !Number.isFinite(sec))
-    return "…";
-  if (sec < 0)
-    sec = 0;
-  if (sec < 1)
-    return `${Math.round(sec * 1000)}ms`;
-  if (sec < 60)
-    return `${sec.toFixed(1)}s`;
-  if (sec < 3600)
-    return `${Math.floor(sec / 60)}m${String(Math.floor(sec % 60)).padStart(2, "0")}s`;
-  return `${Math.floor(sec / 3600)}h${String(Math.floor(sec % 3600 / 60)).padStart(2, "0")}m`;
-}
-function humanTokens(n) {
-  if (n >= 1e6)
-    return `${(n / 1e6).toFixed(1)}M`;
-  if (n >= 1000)
-    return `${(n / 1000).toFixed(1)}k`;
-  return String(n);
-}
 function oneLine(s, n = 80) {
   s = (s ?? "").replace(/\s+/g, " ").trim();
   return s.length <= n ? s : s.slice(0, n - 1) + "…";
@@ -3123,144 +3103,10 @@ function sniffLang(text) {
   return;
 }
 
-// src/ui/blocks.ts
+// src/view/blocks.ts
 import { existsSync as existsSync11, readFileSync as readFileSync8, statSync as statSync10 } from "node:fs";
-function filetypeOf(path) {
-  const ext = path?.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
-  switch (ext) {
-    case "ts":
-    case "mts":
-    case "cts":
-      return "typescript";
-    case "tsx":
-      return "typescriptreact";
-    case "js":
-    case "mjs":
-    case "cjs":
-    case "jsx":
-    case "json":
-    case "jsonc":
-      return "javascript";
-    case "md":
-    case "mdx":
-    case "markdown":
-      return "markdown";
-    case "zig":
-      return "zig";
-  }
-  return;
-}
-var PREVIEW = { code: 160, text: 6000 };
-var FULL = { code: 20000, text: 2000000 };
-function capLines(s, n) {
-  const lines = s.split(`
-`);
-  return lines.length <= n ? { text: s, more: 0 } : { text: lines.slice(0, n).join(`
-`), more: lines.length - n };
-}
-function syntaxFor(path) {
-  const ft = filetypeOf(path);
-  return ft ? { ft } : { lang: langForPath(path) };
-}
-function code(text, L, o = {}) {
-  const { text: t, more } = capLines(text.replace(/\t/g, "  "), L.code);
-  const out = [{ k: "code", text: t, ...o }];
-  if (more)
-    out.push({ k: "more", text: `${more.toLocaleString()} more lines — o to expand` });
-  return out;
-}
-function shrinkPastes(text, limit) {
-  let excess = text.length - limit;
-  if (excess <= 0)
-    return { text, cut: 0 };
-  const re = /(<pasted_content\b[^>]*>)([\s\S]*?)(<\/pasted_content\b[^>]*>)/g;
-  const bodies = [...text.matchAll(re)].map((m) => m[2].length).sort((a, b) => b - a);
-  if (!bodies.length)
-    return { text, cut: 0 };
-  const cuts = new Map;
-  for (const len of bodies) {
-    if (excess <= 0)
-      break;
-    const c = Math.min(excess + 48, Math.max(0, len - 400));
-    if (c > 0 && !cuts.has(len))
-      cuts.set(len, c), excess -= c;
-  }
-  let cut = 0;
-  const out = text.replace(re, (all, open, body, close) => {
-    const c = cuts.get(body.length);
-    if (!c)
-      return all;
-    cuts.delete(body.length);
-    cut += c;
-    return `${open}${body.slice(0, body.length - c)}
-… [${c.toLocaleString()} more characters]
-${close}`;
-  });
-  return { text: out, cut };
-}
-function prose(text, L, muted = false) {
-  const shrunk = shrinkPastes(text, L.text);
-  const src = shrunk.text;
-  const t = src.length > L.text ? src.slice(0, L.text) : src;
-  const out = [{ k: "md", text: t, muted }];
-  const more = shrunk.cut + Math.max(0, src.length - L.text);
-  if (more > 0)
-    out.push({ k: "more", text: `${more.toLocaleString()} more characters — o to expand` });
-  return out;
-}
-var fileImages = new Map;
-var IMG_EXT = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
-function imagesFor(text, embedded) {
-  const out = [...embedded ?? []];
-  if (!text)
-    return out;
-  const paths = new Set;
-  for (const m of text.matchAll(/\[Image(?: #\d+)?:\s*source:\s*([^\]\n]+?)\]/g))
-    paths.add(m[1].trim());
-  for (const m of text.matchAll(/^\s*((?:~|\/)[^\n]*?\.(?:png|jpe?g|gif|webp))\s*$/gim))
-    paths.add(m[1].trim());
-  for (let p of [...paths].slice(0, 6)) {
-    if (p.startsWith("~"))
-      p = (process.env.HOME ?? "") + p.slice(1);
-    let ref = fileImages.get(p);
-    if (ref === undefined) {
-      ref = null;
-      try {
-        const mime = IMG_EXT[p.split(".").pop().toLowerCase()];
-        if (mime && existsSync11(p) && statSync10(p).size < 25000000)
-          ref = { mime, b64: readFileSync8(p).toString("base64") };
-      } catch {}
-      fileImages.set(p, ref);
-    }
-    if (ref && !out.some((x) => x.b64.length === ref.b64.length && x.b64.slice(0, 64) === ref.b64.slice(0, 64)))
-      out.push(ref);
-  }
-  return out;
-}
-function dropImageMarkers(text, images) {
-  return images?.length ? text.replace(/^\s*\[image\]\s*$/gm, "").replace(/\n{3,}/g, `
 
-`).trim() : text;
-}
-function parseInput(inp) {
-  if (typeof inp === "string") {
-    try {
-      return JSON.parse(inp);
-    } catch {
-      return inp;
-    }
-  }
-  return inp;
-}
-function str(v) {
-  return typeof v === "string" && v ? v : undefined;
-}
-function pick2(o, keys) {
-  for (const k of keys)
-    if (str(o?.[k]))
-      return o[k];
-  return;
-}
+// src/view/diffs.ts
 function unifiedFromStrings(oldS, newS, path = "file") {
   const a = oldS.split(`
 `), b = newS.split(`
@@ -3419,6 +3265,181 @@ ${h.lines.join(`
   }
   return out;
 }
+function diffSize(sp) {
+  let d = null;
+  const inp = sp.attrs.input;
+  try {
+    if (sp.attrs.patch?.length)
+      d = unifiedFromHunks(sp.attrs.patch);
+    else if (typeof sp.attrs.unifiedDiff === "string")
+      d = unifiedFromPiDiff(sp.attrs.unifiedDiff, "");
+    else if (inp && typeof inp === "object") {
+      const o = inp.old_string ?? inp.oldString ?? inp.old_str ?? inp.oldText;
+      const n = inp.new_string ?? inp.newString ?? inp.new_str ?? inp.newText;
+      if (typeof n === "string" && typeof (o ?? "") === "string" && (("old_string" in inp) || ("oldString" in inp) || ("old_str" in inp) || ("oldText" in inp)))
+        d = unifiedFromStrings(o ?? "", n);
+      else if (typeof inp.input === "string" && inp.input.includes("*** Begin Patch"))
+        d = unifiedFromApplyPatch(inp.input).map((f) => f.diff).join(`
+`);
+    } else if (typeof inp === "string" && inp.includes("*** Begin Patch"))
+      d = unifiedFromApplyPatch(inp).map((f) => f.diff).join(`
+`);
+  } catch {}
+  if (!d)
+    return;
+  let add = 0, del = 0;
+  for (const l of d.split(`
+`)) {
+    if (l.startsWith("+++") || l.startsWith("---"))
+      continue;
+    if (l[0] === "+")
+      add++;
+    else if (l[0] === "-")
+      del++;
+  }
+  return add || del ? { add, del } : undefined;
+}
+
+// src/view/blocks.ts
+var PREVIEW = { code: 160, text: 6000 };
+var FULL = { code: 20000, text: 2000000 };
+
+class Assets {
+  prefix;
+  map = new Map;
+  n = 0;
+  constructor(prefix) {
+    this.prefix = prefix;
+  }
+  add(img) {
+    const asset = `${this.prefix}#${this.n++}`;
+    this.map.set(asset, img);
+    return { k: "image", asset, mime: img.mime, bytes: Math.floor(img.b64.length * 3 / 4) };
+  }
+}
+var EXPAND = { do: "expand" };
+function capLines(s, n) {
+  const lines = s.split(`
+`);
+  return lines.length <= n ? { text: s, more: 0 } : { text: lines.slice(0, n).join(`
+`), more: lines.length - n };
+}
+function syntaxFor(path) {
+  if (!path)
+    return {};
+  const lang = langForPath(path);
+  return lang ? { lang, path } : { path };
+}
+function defined(o) {
+  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
+}
+function code(text, L, o = {}) {
+  const { text: t, more } = capLines(text.replace(/\t/g, "  "), L.code);
+  const out = [defined({ k: "code", text: t, ...o })];
+  if (more)
+    out.push({ k: "more", hidden: more, unit: "lines", action: EXPAND });
+  return out;
+}
+function prose(text, L, o = {}) {
+  const t = text.length > L.text ? text.slice(0, L.text) : text;
+  const out = [{ k: "markdown", text: t, ...o }];
+  if (text.length > L.text)
+    out.push({ k: "more", hidden: text.length - L.text, unit: "characters", action: EXPAND });
+  return out;
+}
+var INJECTED2 = "system-reminder|local-command-caveat|local-command-stdout|environment_context|user_instructions|codex_internal_context|permissions instructions";
+var PROMPT_PART = new RegExp(`<(pasted_content|${INJECTED2})\\b[^>]*>([\\s\\S]*?)(?:<\\/\\1\\b[^>]*>|$)`, "g");
+function promptBlocks(text, cx, images) {
+  const out = [];
+  const name = text.match(/<command-name>([\s\S]*?)<\/command-name>/);
+  if (name)
+    out.push({ k: "command", name: name[1].trim(), args: text.match(/<command-args>([\s\S]*?)<\/command-args>/)?.[1]?.trim() ?? "" });
+  else {
+    let last = 0;
+    const words = (s) => {
+      const t = dropImageMarkers(s, images).trim();
+      if (t)
+        out.push(...prose(t, cx.L));
+    };
+    for (const m of text.matchAll(PROMPT_PART)) {
+      words(text.slice(last, m.index));
+      const inner = m[2].trim();
+      const lines = inner.split(`
+`).length;
+      if (m[1] === "pasted_content")
+        out.push({ k: "fold", title: `Pasted text, ${lines} ${lines === 1 ? "line" : "lines"}`, open: false, blocks: prose(inner, cx.L) });
+      else
+        out.push({ k: "fold", title: `Added by the agent (${m[1].replace(/[_-]/g, " ")})`, open: false, tone: "muted", blocks: code(inner, cx.L, { wrap: true }) });
+      last = m.index + m[0].length;
+    }
+    words(text.slice(last));
+  }
+  for (const img of imagesFor(text, images))
+    out.push(cx.assets.add(img));
+  return out.length ? out : [{ k: "text", text: "(empty)", tone: "muted", italic: true }];
+}
+var fileImages = new Map;
+var IMG_EXT = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
+function imagesFor(text, embedded) {
+  const out = [...embedded ?? []];
+  if (!text)
+    return out;
+  const paths = new Set;
+  for (const m of text.matchAll(/\[Image(?: #\d+)?:\s*source:\s*([^\]\n]+?)\]/g))
+    paths.add(m[1].trim());
+  for (const m of text.matchAll(/^\s*((?:~|\/)[^\n]*?\.(?:png|jpe?g|gif|webp))\s*$/gim))
+    paths.add(m[1].trim());
+  for (let p of [...paths].slice(0, 6)) {
+    if (p.startsWith("~"))
+      p = (process.env.HOME ?? "") + p.slice(1);
+    let ref = fileImages.get(p);
+    if (ref === undefined) {
+      ref = null;
+      try {
+        const mime = IMG_EXT[p.split(".").pop().toLowerCase()];
+        if (mime && existsSync11(p) && statSync10(p).size < 25000000)
+          ref = { mime, b64: readFileSync8(p).toString("base64") };
+      } catch {}
+      fileImages.set(p, ref);
+    }
+    if (ref && !out.some((x) => x.b64.length === ref.b64.length && x.b64.slice(0, 64) === ref.b64.slice(0, 64)))
+      out.push(ref);
+  }
+  return out;
+}
+function dropImageMarkers(text, images) {
+  return images?.length ? text.replace(/^\s*\[image\]\s*$/gm, "").replace(/\n{3,}/g, `
+
+`).trim() : text;
+}
+function messageBlocks(text, images, cx, o = {}) {
+  const out = [];
+  const t = dropImageMarkers(text, images);
+  if (t.trim())
+    out.push(...prose(t, o.L ?? cx.L, o.tone ? { tone: o.tone } : {}));
+  for (const img of imagesFor(text, images))
+    out.push(cx.assets.add(img));
+  return out;
+}
+function parseInput(inp) {
+  if (typeof inp === "string") {
+    try {
+      return JSON.parse(inp);
+    } catch {
+      return inp;
+    }
+  }
+  return inp;
+}
+function str(v) {
+  return typeof v === "string" && v ? v : undefined;
+}
+function pick2(o, keys) {
+  for (const k of keys)
+    if (str(o?.[k]))
+      return o[k];
+  return;
+}
 function stripLineNumbers(out) {
   const lines = out.split(`
 `);
@@ -3428,23 +3449,34 @@ function stripLineNumbers(out) {
     return null;
   const first = Number(lines.find((l) => re.test(l))?.match(re)?.[1] ?? 1);
   return { text: lines.map((l) => l.match(re)?.[2] ?? l).join(`
-`).replace(/\n+$/, ""), offset: first - 1 };
+`).replace(/\n+$/, ""), first };
 }
 function todoItems(inp) {
   const arr = inp?.todos ?? inp?.plan ?? inp?.items ?? inp?.merge;
   if (!Array.isArray(arr) || !arr.length)
     return null;
-  return arr.map((t) => ({ text: String(t.content ?? t.step ?? t.text ?? t.title ?? t.description ?? JSON.stringify(t)), status: String(t.status ?? (t.completed ? "completed" : "pending")) }));
+  return arr.map((t) => {
+    const status = String(t.status ?? (t.completed ? "completed" : "pending"));
+    return {
+      text: String(t.content ?? t.step ?? t.text ?? t.title ?? t.description ?? JSON.stringify(t)),
+      state: /complete|done/i.test(status) ? "done" : /progress|active/i.test(status) ? "doing" : "todo"
+    };
+  });
 }
-function toolInputBlocks(sp, L) {
+var fileFact = (path, extra = []) => ({
+  k: "facts",
+  rows: [...path ? [{ label: "File", value: tildify(path) }] : [], ...extra.map(([label, value]) => ({ label, value }))]
+});
+function toolInputBlocks(sp, cx) {
+  const L = cx.L;
   const name = sp.attrs.tool ?? "tool";
   const inp = parseInput(sp.attrs.input);
   const cat = toolCategory(name);
   const out = [];
   if (typeof inp === "string") {
-    if (/apply_patch/.test(name) || inp.startsWith("*** Begin Patch"))
+    if (/apply_patch/i.test(name) || inp.startsWith("*** Begin Patch"))
       return patchBlocks(inp, L);
-    return code(inp, L, /exec/.test(name) ? { ft: "javascript" } : { lang: sniffLang(inp), wrap: true });
+    return code(inp, L, /exec/.test(name) ? { lang: "javascript" } : { lang: sniffLang(inp), wrap: true });
   }
   if (!inp || typeof inp !== "object")
     return [{ k: "text", text: String(inp ?? "") }];
@@ -3452,36 +3484,35 @@ function toolInputBlocks(sp, L) {
   if (cmd != null && (cat === "shell" || typeof cmd === "string" || Array.isArray(cmd))) {
     const c = Array.isArray(cmd) ? cmd.length === 3 && /sh$/.test(cmd[0]) ? cmd[2] : cmd.join(" ") : String(cmd);
     if (str(inp.description))
-      out.push({ k: "text", text: inp.description, fg: "muted", italic: true });
+      out.push({ k: "text", text: inp.description, tone: "muted", italic: true });
     for (const seg of splitHeredocs(c)) {
       if (seg.kind === "cmd")
-        out.push(...code(seg.text, L, { lang: "bash", wrap: true, label: "$" }));
+        out.push(...code(seg.text, L, { lang: "bash", wrap: true, prompt: "$" }));
       else {
-        out.push({ k: "role", role: "heredoc", name: seg.label });
-        const syn = seg.path ? syntaxFor(seg.path) : { lang: seg.lang };
-        out.push(...code(seg.text, L, { ...syn, numbers: true }));
+        out.push({ k: "heading", text: "Heredoc", detail: seg.label });
+        out.push(...code(seg.text, L, { ...seg.path ? syntaxFor(seg.path) : seg.lang ? { lang: seg.lang } : {}, lineNumbers: true }));
       }
     }
     const rest = Object.entries(inp).filter(([k, v]) => !["command", "cmd", "CommandLine", "script", "description"].includes(k) && v != null && v !== "");
     if (rest.length)
-      out.push({ k: "kv", rows: rest.map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)]) });
+      out.push({ k: "facts", rows: rest.map(([k, v]) => ({ label: k, value: typeof v === "string" ? v : JSON.stringify(v) })) });
     return out;
   }
   const path = pick2(inp, ["file_path", "filePath", "path", "target_file", "TargetFile", "AbsolutePath", "notebook_path", "file"]);
   if (sp.attrs.patch?.length && path)
-    return [{ k: "kv", rows: [["file", tildify(path)]] }, { k: "diff", diff: unifiedFromHunks(sp.attrs.patch, path), ft: filetypeOf(path), numbers: true }];
+    return [fileFact(path), { k: "diff", patch: unifiedFromHunks(sp.attrs.patch, path), ...syntaxFor(path), lineNumbers: true }];
   const recorded = typeof sp.attrs.unifiedDiff === "string" ? unifiedFromPiDiff(sp.attrs.unifiedDiff, path) : null;
   if (recorded)
-    return [...path ? [{ k: "kv", rows: [["file", tildify(path)]] }] : [], { k: "diff", diff: recorded, ft: filetypeOf(path), numbers: true }];
+    return [...path ? [fileFact(path)] : [], { k: "diff", patch: recorded, ...syntaxFor(path), lineNumbers: true }];
   const oldS = pick2(inp, ["old_string", "oldString", "old_str", "oldText", "old"]) ?? (typeof inp.old_string === "string" ? "" : undefined);
   const newS = pick2(inp, ["new_string", "newString", "new_str", "newText", "new"]);
   if (newS != null && (oldS != null || ("old_string" in inp) || ("oldString" in inp))) {
-    return [{ k: "kv", rows: [["file", tildify(path ?? "")], ...inp.replace_all ? [["replace all", "yes"]] : []] }, { k: "diff", diff: unifiedFromStrings(oldS ?? "", newS, path), ft: filetypeOf(path), numbers: false }];
+    return [fileFact(path, inp.replace_all ? [["Replace all", "yes"]] : []), { k: "diff", patch: unifiedFromStrings(oldS ?? "", newS, path), ...syntaxFor(path), lineNumbers: false }];
   }
   if (Array.isArray(inp.edits) && inp.edits.length) {
-    out.push({ k: "kv", rows: [["file", tildify(path ?? "")], ["edits", String(inp.edits.length)]] });
+    out.push(fileFact(path, [["Edits", String(inp.edits.length)]]));
     for (const e of inp.edits.slice(0, 20))
-      out.push({ k: "diff", diff: unifiedFromStrings(pick2(e, ["old_string", "oldText", "old"]) ?? "", pick2(e, ["new_string", "newText", "new"]) ?? "", path), ft: filetypeOf(path), numbers: false });
+      out.push({ k: "diff", patch: unifiedFromStrings(pick2(e, ["old_string", "oldText", "old"]) ?? "", pick2(e, ["new_string", "newText", "new"]) ?? "", path), ...syntaxFor(path), lineNumbers: false });
     return out;
   }
   if (typeof inp.input === "string" && inp.input.includes("*** Begin Patch"))
@@ -3490,8 +3521,8 @@ function toolInputBlocks(sp, L) {
     return patchBlocks(inp.patch, L);
   const content = pick2(inp, ["content", "contents", "file_text", "text", "CodeContent"]);
   if (path && content != null && (cat === "edit" || cat === "other")) {
-    return [{ k: "kv", rows: [["file", tildify(path)], ["size", `${content.split(`
-`).length} lines`]] }, ...code(content, L, { ...syntaxFor(path), numbers: true })];
+    return [fileFact(path, [["Size", `${content.split(`
+`).length} lines`]]), ...code(content, L, { ...syntaxFor(path), lineNumbers: true })];
   }
   const todos = todoItems(inp);
   if (todos)
@@ -3499,7 +3530,7 @@ function toolInputBlocks(sp, L) {
   if (cat === "agent" && str(inp.prompt ?? inp.task ?? inp.message)) {
     const rest = Object.entries(inp).filter(([k, v]) => !["prompt", "task", "message"].includes(k) && v != null && typeof v !== "object");
     if (rest.length)
-      out.push({ k: "kv", rows: rest.map(([k, v]) => [k, String(v)]) });
+      out.push({ k: "facts", rows: rest.map(([k, v]) => ({ label: k, value: String(v) })) });
     out.push(...prose(String(inp.prompt ?? inp.task ?? inp.message), L));
     return out;
   }
@@ -3511,13 +3542,13 @@ function toolInputBlocks(sp, L) {
     if (typeof v === "string" && (v.includes(`
 `) || v.length > 160)) {
       const lang = /sql|query/i.test(k) ? "sql" : /script|code|command|cmd/i.test(k) ? "bash" : sniffLang(v);
-      tail.push({ k: "role", role: k }, ...code(v, L, path ? { ...syntaxFor(path), wrap: true } : { lang, wrap: true }));
+      tail.push({ k: "heading", text: k }, ...code(v, L, path ? { ...syntaxFor(path), wrap: true } : { lang, wrap: true }));
     } else if (typeof v === "object")
-      tail.push({ k: "role", role: k }, ...code(JSON.stringify(v, null, 2), L, { ft: "javascript" }));
+      tail.push({ k: "heading", text: k }, ...code(JSON.stringify(v, null, 2), L, { lang: "json" }));
     else
-      rows.push([k, k.toLowerCase().includes("path") ? tildify(String(v)) : String(v)]);
+      rows.push({ label: k, value: k.toLowerCase().includes("path") ? tildify(String(v)) : String(v) });
   }
-  return [...rows.length ? [{ k: "kv", rows }] : [], ...tail];
+  return [...rows.length ? [{ k: "facts", rows }] : [], ...tail];
 }
 function patchBlocks(patch, L) {
   const files = unifiedFromApplyPatch(patch);
@@ -3525,33 +3556,35 @@ function patchBlocks(patch, L) {
     return code(patch, L);
   const out = [];
   for (const f of files.slice(0, 30)) {
-    out.push({ k: "role", role: f.kind === "Add" ? "added" : f.kind === "Delete" ? "deleted" : "modified", name: tildify(f.path) });
+    const verb = f.kind === "Add" ? "Added" : f.kind === "Delete" ? "Deleted" : "Modified";
+    out.push({ k: "heading", text: verb, detail: tildify(f.path), tone: f.kind === "Add" ? "good" : f.kind === "Delete" ? "bad" : undefined });
     if (f.diff.includes(`
 @@ `))
-      out.push({ k: "diff", diff: f.diff, ft: filetypeOf(f.path), numbers: false });
+      out.push({ k: "diff", patch: f.diff, ...syntaxFor(f.path), lineNumbers: false });
     else
-      out.push({ k: "text", text: f.kind === "Delete" ? "(file deleted)" : "(no line changes: rename or empty update)", fg: "muted", italic: true });
+      out.push({ k: "text", text: f.kind === "Delete" ? "(file deleted)" : "(no line changes: rename or empty update)", tone: "muted", italic: true });
   }
   return out;
 }
-function toolOutputBlocks(sp, L) {
+function toolOutputBlocks(sp, cx) {
+  const L = cx.L;
   const out = [];
   const text = String(sp.attrs.output ?? (sp.open ? "(still running)" : ""));
   const inp = parseInput(sp.attrs.input);
   const path = inp && typeof inp === "object" ? pick2(inp, ["file_path", "filePath", "path", "target_file", "AbsolutePath"]) : undefined;
   const cat = toolCategory(sp.attrs.tool ?? "");
   for (const img of sp.attrs.images ?? [])
-    out.push({ k: "image", img });
+    out.push(cx.assets.add(img));
   if (out.length && /^(\s*\[image\]\s*)+$/.test(text))
     return out;
   if (!text.trim())
-    return out.length ? out : [{ k: "text", text: "(no output)", fg: "muted", italic: true }];
+    return out.length ? out : [{ k: "text", text: "(no output)", tone: "muted", italic: true }];
   if (sp.error)
-    return [...out, ...code(text, L, { tone: "error", wrap: true })];
+    return [...out, ...code(text, L, { tone: "bad", wrap: true })];
   if (cat === "read") {
     const stripped = stripLineNumbers(text);
     if (stripped)
-      return [...out, ...code(stripped.text, L, { ...syntaxFor(path), numbers: true, offset: stripped.offset })];
+      return [...out, ...code(stripped.text, L, { ...syntaxFor(path), lineNumbers: true, firstLine: stripped.first })];
     return [...out, ...code(text, L, syntaxFor(path))];
   }
   if (cat === "web" || cat === "agent")
@@ -3563,19 +3596,351 @@ function toolOutputBlocks(sp, L) {
     } catch {}
   }
   if (sniff === "diff")
-    return [...out, ...validDiff(text) ? [{ k: "diff", diff: text, numbers: true }] : code(text, L, { lang: "diff" })];
-  return [...out, ...code(text, L, { lang: sniff })];
+    return [...out, ...validDiff(text) ? [{ k: "diff", patch: text, lineNumbers: true }] : code(text, L, { lang: "diff" })];
+  return [...out, ...code(text, L, sniff ? { lang: sniff } : {})];
 }
 function callSummary(c) {
   const label = toolLabel(c.attrs.tool ?? "tool", c.attrs.input);
   const i = label.indexOf(" · ");
-  return { name: c.attrs.tool ?? "tool", summary: i >= 0 ? label.slice(i + 3) : "", error: c.error, id: c.id };
+  return { name: c.attrs.tool ?? "tool", summary: i >= 0 ? label.slice(i + 3) : "" };
 }
-function generationCards(sp, L) {
-  const parent = sp.parent;
-  const sibs = parent?.children ?? [];
+
+// src/view/fmt.ts
+function dur(sec) {
+  if (sec == null || !Number.isFinite(sec))
+    return "";
+  if (sec < 0)
+    sec = 0;
+  if (sec < 1)
+    return `${Math.round(sec * 1000)}ms`;
+  if (sec < 60)
+    return `${sec < 10 ? sec.toFixed(1) : Math.round(sec)}s`;
+  if (sec < 3600)
+    return `${Math.floor(sec / 60)}m ${String(Math.floor(sec % 60)).padStart(2, "0")}s`;
+  return `${Math.floor(sec / 3600)}h ${String(Math.floor(sec % 3600 / 60)).padStart(2, "0")}m`;
+}
+function num(n) {
+  return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+}
+function plural(n, one, many = one + "s") {
+  return `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+}
+function clock(ts) {
+  if (ts == null)
+    return "";
+  return new Date(ts * 1000).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
+}
+function oneLine2(s, n = 80) {
+  const t = s.replace(/\s+/g, " ").trim();
+  return t.length > n ? t.slice(0, n - 1) + "…" : t;
+}
+function capitalize(s) {
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+function plainLine(md, n) {
+  return oneLine2(md.replace(/```[\s\S]*?```/g, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*\*|`/g, "").replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, ""), n);
+}
+function eventLabel(raw) {
+  if (/^(human|user)$/.test(raw))
+    return "You";
+  if (raw === "interrupt")
+    return "Interrupted";
+  if (raw === "injected")
+    return "Injected";
+  if (raw === "compaction" || raw === "compact_boundary")
+    return "Context compacted";
+  return capitalize(raw);
+}
+
+// src/view/spec.ts
+var SPEC_VERSION = 1;
+
+// src/view/tree.ts
+var QUICK_HOOK_S = 0.25;
+var isQuickHook = (sp) => sp.kind === "hook" && !sp.error && (sp.duration ?? 0) < QUICK_HOOK_S;
+function visible(list, o) {
+  return o.hooks ? list : list.filter((c) => !isQuickHook(c));
+}
+function soleAgent(sp, o) {
+  if (sp.kind !== "tool")
+    return null;
+  const list = visible(sp.children, o);
+  return list.length === 1 && list[0].kind === "agent" ? list[0] : null;
+}
+function kidsOf(sp, o) {
+  return visible((soleAgent(sp, o) ?? sp).children, o);
+}
+function shownAs(sp, o) {
+  return sp.kind === "agent" && sp.parent && soleAgent(sp.parent, o) === sp ? sp.parent : sp;
+}
+function pathTo(sp, o) {
+  const chain = [];
+  for (let a = shownAs(sp, o).parent;a; a = a.parent)
+    if (shownAs(a, o) === a)
+      chain.unshift(a);
+  return chain;
+}
+
+// src/view/rows.ts
+var CAT_ICON = { shell: "shell", read: "read", edit: "edit", search: "search", web: "web", agent: "agent", plan: "plan", other: "other" };
+function scriptLabel(src) {
+  const names = [...src.matchAll(/\btools\.(\w+)\s*\(/g)].map((m) => m[1]);
+  const cmds = [...src.matchAll(/\bcmd\s*:\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/\\(.)/g, (_, c) => c === "n" || c === "t" ? " " : c));
+  if (names.length === 1 && cmds.length === 1)
+    return `${names[0]} ${cmds[0]}`;
+  const counts = new Map;
+  for (const n of names)
+    counts.set(n, (counts.get(n) ?? 0) + 1);
+  return [...counts].map(([k, c]) => c > 1 ? `${k} ×${c}` : k).join(", ");
+}
+var tally = (names) => {
+  const counts = new Map;
+  for (const n of names)
+    counts.set(n, (counts.get(n) ?? 0) + 1);
+  return [...counts].map(([k, c]) => c > 1 ? `${k} ×${c}` : k).join(", ");
+};
+function toolTitle(sp) {
+  const name = String(sp.attrs.tool ?? "Tool call");
+  const i = sp.name.indexOf(" · ");
+  let label = i >= 0 ? sp.name.slice(i + 3) : "";
+  const nested = sp.children.filter((c) => c.kind === "tool");
+  if (nested.length === 1) {
+    const n = nested[0], j2 = n.name.indexOf(" · ");
+    label = `${n.attrs.tool ?? "tool"}${j2 >= 0 ? " " + n.name.slice(j2 + 3) : ""}`;
+  } else if (nested.length > 1)
+    label = tally(nested.map((n) => String(n.attrs.tool ?? "tool")));
+  else if (/\btools\.\w+\s*\(/.test(label)) {
+    const src = typeof sp.attrs.input === "string" ? sp.attrs.input : typeof sp.attrs.input?.input === "string" ? sp.attrs.input.input : label;
+    label = oneLine2(scriptLabel(src), 200) || label;
+  }
+  return [name, label];
+}
+var isContainer = (sp) => sp.kind === "turn" || sp.kind === "agent" || sp.kind === "session";
+function buildRow(sp, o) {
+  const start = isContainer(sp) ? sp.subtreeStart() : sp.start;
+  const end = isContainer(sp) ? sp.subtreeEnd() : sp.end;
+  const d = spanDuration(sp, o.now ?? null);
+  const r = {
+    id: sp.id,
+    kind: sp.kind,
+    icon: "event",
+    style: "event",
+    label: "",
+    kids: kidsOf(sp, o).length,
+    start,
+    end,
+    dur: d,
+    durText: dur(d)
+  };
+  if (sp.open)
+    r.status = { kind: "running", text: "running" };
+  else if (sp.error) {
+    const ec = sp.attrs.resultMeta?.exitCode;
+    r.status = { kind: "failed", text: typeof ec === "number" && ec !== 0 ? `exit ${ec}` : "failed" };
+  }
+  const u = sp.attrs.usage;
+  if (sp.kind === "llm") {
+    r.icon = "model";
+    r.model = String(sp.attrs.model ?? "");
+    const say = plainLine((sp.attrs.text ?? []).filter(Boolean).join(" "), 220);
+    const thought = plainLine((sp.attrs.thinking ?? []).filter((t) => t && !t.startsWith("[")).join(" "), 220);
+    if (say)
+      r.style = "say", r.label = say;
+    else if (thought)
+      r.style = "thinking", r.label = thought;
+    else
+      r.style = "quiet", r.label = `Model call${r.model ? ` (${r.model.split("/").pop()})` : ""}`;
+    if (u)
+      r.tokens = { in: (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0), out: u.output ?? 0 };
+  } else if (sp.kind === "tool" || sp.kind === "server") {
+    const cat = toolCategory(sp.attrs.tool ?? "");
+    const [name, label] = toolTitle(sp);
+    Object.assign(r, { icon: CAT_ICON[cat] ?? "other", style: "action", label: name, ...label ? { detail: label } : {} });
+    if (sp.attrs.llm)
+      r.llm = sp.attrs.llm;
+    if (soleAgent(sp, o))
+      r.tag = "subagent";
+    if (cat === "edit" || /patch/i.test(sp.attrs.tool ?? "")) {
+      const ds = diffSize(sp);
+      if (ds)
+        r.diff = ds;
+    }
+  } else if (isContainer(sp)) {
+    const g = aggregate(sp);
+    r.tokens = { in: g.tokens.input + g.tokens.cacheRead + g.tokens.cacheWrite, out: g.tokens.output };
+    r.counts = { steps: g.llm, tools: g.tool, errors: g.errors };
+    if (sp.kind === "turn") {
+      r.index = sp.attrs.index;
+      Object.assign(r, { icon: "turn", style: "turn", label: `Turn ${sp.attrs.index}`, detail: promptLabel(sp.attrs.prompt ?? "", 400) || sp.name });
+    } else if (sp.kind === "agent")
+      Object.assign(r, { icon: "agent", style: "action", label: "Subagent", detail: sp.name });
+    else
+      Object.assign(r, { icon: "session", style: "session", label: sp.name });
+  } else if (sp.kind === "hook")
+    Object.assign(r, { icon: "hook", style: "quiet", label: sp.name.replace(/^hook · /, "Hook: ") });
+  else {
+    const [raw, ...rest] = sp.name.split(" · ");
+    Object.assign(r, { icon: /^(human|user|message)/.test(raw ?? "") ? "user" : "event", style: "event", label: eventLabel(raw ?? ""), ...rest.length ? { detail: rest.join(" · ") } : {} });
+  }
+  return r;
+}
+function buildRun(root, meta, agent, o) {
+  const g = aggregate(root);
+  const wall = spanDuration(root, o.now ?? null);
+  const tokIn = g.tokens.input + g.tokens.cacheRead + g.tokens.cacheWrite;
+  const summary = [
+    `${plural(g.llm, "model call")} and ${plural(g.tool, "tool call")}${g.agent ? `, ${plural(g.agent, "subagent")}` : ""}${wall ? ` over ${dur(wall)}` : ""}`,
+    tokIn || g.tokens.output ? `${num(tokIn)} tokens in, ${num(g.tokens.output)} out` : "",
+    g.errors ? plural(g.errors, "failure") : ""
+  ].filter(Boolean).join(". ") + ".";
+  const turns = root.children.filter((c) => c.kind === "turn");
+  return {
+    v: SPEC_VERSION,
+    type: "run",
+    title: meta.title,
+    agent,
+    ...meta.cwd ? { cwd: tildify(meta.cwd) } : {},
+    ...meta.branch ? { branch: meta.branch } : {},
+    summary,
+    notes: (meta.notes ?? []).map((n) => capitalize(n.trim()).replace(/\.$/, "")),
+    turns: turns.map((t) => ({
+      id: t.id,
+      index: t.attrs.index,
+      label: promptLabel(t.attrs.prompt ?? "", 120),
+      start: t.subtreeStart(),
+      dur: spanDuration(t, o.now ?? null),
+      failed: aggregate(t).errors > 0,
+      running: [...t.walk()].some((x) => x.open)
+    })),
+    quickHooks: [...root.walk()].filter(isQuickHook).length,
+    root: buildRow(root, o)
+  };
+}
+
+// src/view/detail.ts
+var sec = (id, title, blocks, o = {}) => ({
+  id,
+  title,
+  blocks,
+  collapse: o.collapse ?? "none",
+  ...o.note ? { note: o.note } : {},
+  ...o.tone ? { tone: o.tone } : {}
+});
+var INPUT_TITLE = { shell: "Command", read: "File", edit: "Change", search: "Search", web: "Request", agent: "Task", plan: "Plan", other: "Arguments" };
+function buildDetail(sp, o = {}) {
+  const now = o.now ?? null;
+  const cx = { L: o.full ? FULL : PREVIEW, assets: new Assets(sp.id) };
+  const sections = o.raw ? [sec("raw", "Raw record", [{ k: "code", text: rawJson(sp, now, !!o.full), lang: "json" }])] : readable2(sp, cx);
+  const [title, subtitle] = titles(sp);
+  const truncated = sections.some(function cut(s) {
+    return s.blocks.some((b) => b.k === "more" || b.k === "fold" && cut(b));
+  });
+  const spec = {
+    v: SPEC_VERSION,
+    type: "detail",
+    span: { id: sp.id, kind: sp.kind },
+    title,
+    ...subtitle ? { subtitle } : {},
+    facts: facts(sp, now),
+    sections,
+    truncated
+  };
+  return { spec, assets: cx.assets.map };
+}
+function titles(sp) {
+  if (sp.kind === "llm") {
+    const said = (sp.attrs.text ?? []).some(Boolean);
+    return ["Model call", !said && (sp.attrs.thinking ?? []).some(Boolean) ? "Thinking" : ""];
+  }
+  if (sp.kind === "tool" || sp.kind === "server")
+    return toolTitle(sp);
+  if (sp.kind === "turn")
+    return [`Turn ${sp.attrs.index}`, ""];
+  if (sp.kind === "agent")
+    return ["Subagent", sp.name];
+  if (sp.kind === "session")
+    return ["Whole session", ""];
+  if (sp.kind === "hook")
+    return ["Hook", sp.name.replace(/^hook · /, "")];
+  return [eventLabel(sp.name.split(" · ")[0] ?? ""), ""];
+}
+function facts(sp, now) {
+  const f = [];
+  const d = spanDuration(sp, now);
+  if (d != null)
+    f.push({ label: "Took", value: dur(d) || "0ms" });
+  const turn = sp.turn();
+  if (turn && sp !== turn && sp.start != null && turn.start != null)
+    f.push({ label: "Started", value: `${dur(sp.start - turn.start) || "0ms"} into turn ${turn.attrs.index}` });
+  else if (sp.start != null)
+    f.push({ label: "Started", value: clock(sp.start) });
+  if (sp.kind === "llm") {
+    const u = sp.attrs.usage;
+    if (u)
+      f.push({ label: "Tokens", value: `${num(u.input + u.cacheRead + u.cacheWrite)} in, ${num(u.output)} out` });
+    if (sp.attrs.model)
+      f.push({ label: "Model", value: String(sp.attrs.model).split("/").pop() });
+    if (sp.attrs.timing !== "exact")
+      f.push({ label: "Timing", value: "estimated", tone: "warn" });
+  }
+  if (sp.kind === "tool" || sp.kind === "server") {
+    const ec = sp.attrs.resultMeta?.exitCode;
+    if (typeof ec === "number")
+      f.push({ label: "Exit code", value: String(ec), tone: ec ? "bad" : "good" });
+    if (toolCategory(sp.attrs.tool ?? "") === "edit" || /patch/i.test(sp.attrs.tool ?? "")) {
+      const ds = diffSize(sp);
+      if (ds)
+        f.push({ label: "Lines", value: `+${ds.add} −${ds.del}` });
+    }
+  }
+  if (sp.kind === "turn" || sp.kind === "agent") {
+    const g = aggregate(sp);
+    f.push({ label: "Work", value: `${plural(g.llm, "model call")}, ${plural(g.tool, "tool call")}` });
+  }
+  if (sp.open)
+    f.push({ label: "Status", value: "still running", tone: "warn" });
+  if (sp.error)
+    f.push({ label: "Status", value: "failed", tone: "bad" });
+  return f;
+}
+function readable2(sp, cx) {
+  if (sp.kind === "llm")
+    return generation(sp, cx);
+  if (sp.kind === "tool" || sp.kind === "server")
+    return tool(sp, cx);
+  if (sp.kind === "turn" || sp.kind === "agent" || sp.kind === "session")
+    return container(sp, cx);
+  if (sp.kind === "hook")
+    return hook(sp, cx);
+  return [sec("message", "Message", messageBlocks(sp.attrs.text ?? "", sp.attrs.images, cx))];
+}
+function generation(sp, cx) {
+  const out = [];
+  const th = (sp.attrs.thinking ?? []).filter(Boolean).join(`
+
+`);
+  if (th)
+    out.push(sec("reasoning", "Reasoning", prose(th, cx.L, { tone: "muted", italic: true }), { collapse: th.length < 700 ? "open" : "closed" }));
+  const tx = (sp.attrs.text ?? []).filter(Boolean).join(`
+
+`);
+  if (tx)
+    out.push(sec("response", "Response", prose(tx, cx.L)));
+  const sibs = sp.parent?.children ?? [];
+  const calls = sibs.filter((c) => c.kind === "tool" && c.attrs.llm === sp.id);
+  const server = sp.children.filter((c) => c.kind === "server");
+  if (calls.length || server.length) {
+    const items = [...calls, ...server].map((c) => {
+      const [name, detail] = toolTitle(c);
+      return { label: c.kind === "server" ? `${name} (server)` : name, detail, action: { do: "select", span: c.id }, ...c.error ? { tone: "bad" } : {} };
+    });
+    out.push(sec("calls", "Tool calls", [{ k: "links", items }]));
+  }
+  if (sp.attrs.error)
+    out.push(sec("error", "Error", [{ k: "code", text: String(sp.attrs.error), tone: "bad", wrap: true }], { tone: "bad" }));
+  if (!th && !tx && !calls.length && !server.length && !sp.attrs.error)
+    out.push(sec("response", "Response", [{ k: "text", text: "(no recorded output)", tone: "muted", italic: true }]));
   const idx = sibs.indexOf(sp);
-  const input = [];
   const prior = [];
   for (let j2 = idx - 1;j2 >= 0; j2--) {
     const c = sibs[j2];
@@ -3583,61 +3948,69 @@ function generationCards(sp, L) {
       break;
     prior.unshift(c);
   }
-  if (!sibs.slice(0, idx).some((c) => c.kind === "llm") && parent?.attrs.prompt) {
-    input.push({ k: "role", role: "user" }, ...prose(dropImageMarkers(parent.attrs.prompt, parent.attrs.images), L));
-    for (const img of imagesFor(parent.attrs.prompt, parent.attrs.images))
-      input.push({ k: "image", img });
-  }
+  const folds = [];
+  const parent = sp.parent;
+  if (!sibs.slice(0, idx).some((c) => c.kind === "llm") && parent?.attrs.prompt)
+    folds.push({ k: "fold", title: "Your prompt", open: false, blocks: promptBlocks(parent.attrs.prompt, cx, parent.attrs.images) });
   for (const c of prior) {
     if (c.kind === "tool") {
       const s = callSummary(c);
-      input.push({ k: "role", role: "tool", name: `${s.name}${s.summary ? " · " + s.summary : ""}`, error: c.error });
-      const o = String(c.attrs.output ?? (c.open ? "(still running)" : ""));
-      input.push(...code(o || "(no output)", { ...L, code: Math.min(L.code, 12) }, { tone: c.error ? "error" : undefined, lang: sniffLang(o) }));
+      const text = String(c.attrs.output ?? (c.open ? "(still running)" : ""));
+      const blocks = code(text || "(no output)", { ...cx.L, code: Math.min(cx.L.code, 12) }, { ...c.error ? { tone: "bad" } : {}, ...sniffLang(text) ? { lang: sniffLang(text) } : {} });
       for (const img of c.attrs.images ?? [])
-        input.push({ k: "image", img });
+        blocks.push(cx.assets.add(img));
+      folds.push({ k: "fold", title: `${s.name}${s.summary ? " · " + s.summary : ""}`, open: false, ...c.error ? { tone: "bad" } : {}, blocks });
     } else if (c.kind === "event") {
-      input.push({ k: "role", role: c.name.split(" · ")[0] ?? "message" }, ...prose(dropImageMarkers(c.attrs.text ?? "", c.attrs.images), { ...L, text: 1500 }, true));
-      for (const img of imagesFor(c.attrs.text, c.attrs.images))
-        input.push({ k: "image", img });
+      folds.push({ k: "fold", title: eventLabel(c.name.split(" · ")[0] ?? "message"), open: false, blocks: messageBlocks(c.attrs.text ?? "", c.attrs.images, cx, { tone: "muted", L: { ...cx.L, text: 1500 } }) });
     }
   }
-  const output = [];
-  const th = (sp.attrs.thinking ?? []).filter(Boolean).join(`
-
-`);
-  if (th)
-    output.push({ k: "role", role: "reasoning" }, { k: "text", text: th.length > L.text ? th.slice(0, L.text) + "…" : th, fg: "muted", italic: true });
-  const tx = (sp.attrs.text ?? []).filter(Boolean).join(`
-
-`);
-  if (tx)
-    output.push({ k: "role", role: "assistant" }, ...prose(tx, L));
-  const calls = sibs.filter((c) => c.kind === "tool" && c.attrs.llm === sp.id).map(callSummary);
-  const server = sp.children.filter((c) => c.kind === "server").map((c) => ({ ...callSummary(c), name: `${c.attrs.tool} (server)` }));
-  if (calls.length || server.length)
-    output.push({ k: "role", role: "tool calls" }, { k: "calls", items: [...calls, ...server] });
-  if (sp.attrs.error)
-    output.push({ k: "role", role: "error", error: true }, { k: "code", text: String(sp.attrs.error), tone: "error", wrap: true });
+  if (folds.length === 1 && folds[0].k === "fold" && folds[0].title === "Your prompt")
+    folds[0] = { ...folds[0], open: true };
+  if (folds.length)
+    out.push(sec("context", "What it received", folds, { ...folds.length > 1 ? { note: `${folds.length} items` } : {} }));
   const u = sp.attrs.usage;
   const rows = [];
-  const add = (k, v, c) => v != null && v !== "" && v !== 0 && rows.push([k, typeof v === "number" ? v.toLocaleString() : String(v), c]);
-  add("model", sp.attrs.model, "llm");
-  add("input tokens", u?.input);
-  add("cache read", u?.cacheRead);
-  add("cache write", u?.cacheWrite);
-  add("output tokens", u?.output);
-  add("reasoning tokens", u?.reasoning);
-  add("stop reason", sp.attrs.stopReason);
-  add("thinking time", sp.attrs.thinkingMs ? fmtDur(sp.attrs.thinkingMs / 1000) : undefined);
-  add("timing", sp.attrs.timing === "exact" ? "exact (request start recorded)" : "inferred from the previous event");
+  const add = (label, v, tone) => v != null && v !== "" && v !== 0 && rows.push({ label, value: typeof v === "number" ? v.toLocaleString("en-US") : String(v), ...tone ? { tone } : {} });
+  add("Model", sp.attrs.model, "accent");
+  add("Input tokens", u?.input);
+  add("Cache read", u?.cacheRead);
+  add("Cache write", u?.cacheWrite);
+  add("Output tokens", u?.output);
+  add("Reasoning tokens", u?.reasoning);
+  add("Stop reason", sp.attrs.stopReason);
+  add("Thinking time", sp.attrs.thinkingMs ? dur(sp.attrs.thinkingMs / 1000) : undefined);
+  add("Timing", sp.attrs.timing === "exact" ? "exact (request start recorded)" : "inferred from the previous event");
   for (const k of ["effort", "querySource", "advisor", "requestId", "agentName", "cost"])
-    add(k, sp.attrs[k]);
-  return [
-    { title: "Input", blocks: input.length ? input : [{ k: "text", text: "(no recorded input)", fg: "muted", italic: true }] },
-    { title: "Output", blocks: output.length ? output : [{ k: "text", text: "(no recorded output)", fg: "muted", italic: true }] },
-    { title: "Metadata", blocks: [{ k: "kv", rows }] }
+    add(capitalize(k), sp.attrs[k]);
+  out.push(sec("meta", "Details", [{ k: "facts", rows }], { collapse: "closed" }));
+  return out;
+}
+function tool(sp, cx) {
+  const input = toolInputBlocks(sp, cx);
+  const cat = toolCategory(sp.attrs.tool ?? "");
+  const out = [
+    sec("input", input.some((b) => b.k === "diff") ? "Change" : INPUT_TITLE[cat] ?? "Arguments", input),
+    sp.error ? sec("output", "Failed", toolOutputBlocks(sp, cx), { tone: "bad" }) : sec("output", "Output", toolOutputBlocks(sp, cx))
   ];
+  const rows = [];
+  const shown = String(sp.attrs.output ?? "");
+  for (const [k, v] of Object.entries(sp.attrs.resultMeta ?? {})) {
+    if (v === "" || v == null || v === false || rows.length >= 12)
+      continue;
+    if (/^(prompt|oldString|newString|old_string|new_string|content|originalFile|structuredPatch|filePath|file_path)$/.test(k))
+      continue;
+    const sv = String(v);
+    if (sv.length > 200 || sv.includes(`
+`) || shown && shown.includes(sv) && sv.length > 20)
+      continue;
+    rows.push({ label: k, value: sv });
+  }
+  if (typeof sp.attrs.error === "string")
+    rows.push({ label: "Error", value: sp.attrs.error, tone: "bad" });
+  rows.push({ label: "Call id", value: sp.id.length < 80 ? sp.id : sp.id.slice(0, 77) + "…" });
+  rows.push({ label: "Duration", value: `${dur(sp.duration) || "unknown"} (wall time, includes approval waits)` });
+  out.push(sec("meta", "Details", [{ k: "facts", rows }], { collapse: "closed" }));
+  return out;
 }
 function finalText(sp) {
   const llms = [...sp.walk()].filter((x) => x.kind === "llm" && x.turn() === sp.turn());
@@ -3650,93 +4023,64 @@ function finalText(sp) {
   }
   return;
 }
-function observationCards(sp, now, full = false) {
-  const L = full ? FULL : PREVIEW;
-  if (sp.kind === "llm")
-    return generationCards(sp, L);
-  if (sp.kind === "tool" || sp.kind === "server") {
-    const meta = [];
-    const out = String(sp.attrs.output ?? "");
-    for (const [k, v] of Object.entries(sp.attrs.resultMeta ?? {})) {
-      if (v === "" || v == null || v === false || meta.length >= 12)
-        continue;
-      if (/^(prompt|oldString|newString|old_string|new_string|content|originalFile|structuredPatch|filePath|file_path)$/.test(k))
-        continue;
-      const sv = String(v);
-      if (sv.length > 200 || sv.includes(`
-`) || out && out.includes(sv) && sv.length > 20)
-        continue;
-      meta.push([k, sv]);
-    }
-    if (typeof sp.attrs.error === "string")
-      meta.push(["error", sp.attrs.error, "error"]);
-    meta.push(["call id", sp.id.length < 80 ? sp.id : sp.id.slice(0, 77) + "…"]);
-    meta.push(["duration", `${fmtDur(sp.duration)}  (wall time, includes approval waits)`]);
-    return [
-      { title: `Input · ${sp.attrs.tool ?? "tool"}`, blocks: toolInputBlocks(sp, L) },
-      { title: sp.error ? "Output · error" : "Output", tone: sp.error ? "error" : undefined, blocks: toolOutputBlocks(sp, L) },
-      { title: "Metadata", blocks: [{ k: "kv", rows: meta }] }
-    ];
+var CAT_ICON2 = { shell: "shell", read: "read", edit: "edit", search: "search", web: "web", agent: "agent", plan: "plan", other: "other" };
+function container(sp, cx) {
+  const out = [];
+  const agent = sp.kind === "agent";
+  if (sp.attrs.prompt)
+    out.push(sec("prompt", agent ? "Task it was given" : "Prompt", promptBlocks(sp.attrs.prompt, cx, sp.attrs.images)));
+  if (sp.kind !== "session") {
+    const ft = finalText(sp);
+    if (ft)
+      out.push(sec("final", agent ? "What it reported" : "Final response", prose(ft, cx.L)));
   }
-  if (sp.kind === "turn" || sp.kind === "agent" || sp.kind === "session") {
-    const cards = [];
-    if (sp.attrs.prompt) {
-      const b2 = [{ k: "role", role: "user" }, ...prose(dropImageMarkers(sp.attrs.prompt, sp.attrs.images), L)];
-      for (const img of imagesFor(sp.attrs.prompt, sp.attrs.images))
-        b2.push({ k: "image", img });
-      cards.push({ title: "Input", blocks: b2 });
-    }
-    if (sp.kind !== "session") {
-      const ft = finalText(sp);
-      if (ft)
-        cards.push({ title: "Output", blocks: [{ k: "role", role: "assistant" }, ...prose(ft, L)] });
-    }
-    const g = aggregate(sp);
-    const m = sp.attrs.agentMeta ?? {};
-    const rows = [];
-    const add = (k, v, c) => v != null && v !== "" && rows.push([k, String(v), c]);
-    add("agent type", m.agentType ?? sp.attrs.agentType, "agent");
-    add("description", m.description);
-    add("agent id", sp.attrs.agentId);
-    if (sp.attrs.fork)
-      add("fork", "yes (inherits the parent's context)");
-    add("origin", sp.attrs.origin);
-    if (sp.attrs.reportedDurationMs != null)
-      add("reported", `${fmtDur(sp.attrs.reportedDurationMs / 1000)}  (agent's own timer)`);
-    if (sp.attrs.interrupted)
-      add("interrupted", "yes", "warn");
-    add("generations", `${g.llm}   Σ ${fmtDur(g.llmTime)}`);
-    add("tool calls", `${g.tool}   Σ ${fmtDur(g.toolTime)}`);
-    add("tokens", `${humanTokens(g.tokens.input + g.tokens.cacheRead + g.tokens.cacheWrite)} in → ${humanTokens(g.tokens.output)} out`);
-    add("models", [...g.models].map(([k, n]) => `${k} ×${n}`).join(", "));
-    cards.push({ title: "Metadata", blocks: [{ k: "kv", rows }] });
-    if (g.byTool.size) {
-      const top = [...g.byTool].sort((a, b2) => b2[1].total - a[1].total).slice(0, 12);
-      cards.push({ title: "Tools", blocks: [{ k: "kv", rows: top.map(([n, t]) => [n, `×${t.n}   ${fmtDur(t.total)}${t.err ? `   ${t.err} failed` : ""}`, t.err ? "error" : undefined]) }] });
-    }
-    return cards;
-  }
-  if (sp.kind === "hook") {
-    const h = sp.attrs.hook;
-    const b2 = [];
-    if (h?.command)
-      b2.push({ k: "role", role: "command" }, ...code(h.command, L, { wrap: true, lang: "bash" }));
-    for (const k of ["stdout", "stderr", "content"])
-      if (h?.[k] && String(h[k]).trim() && String(h[k]).trim() !== "{}")
-        b2.push({ k: "role", role: k }, ...code(String(h[k]), L, { wrap: true }));
-    for (const i of sp.attrs.hooks ?? [])
-      b2.push({ k: "role", role: fmtDur((i.durationMs ?? 0) / 1000) }, ...code(String(i.command ?? ""), L, { wrap: true, lang: "bash" }));
-    return [{ title: "Hook", blocks: b2 }, { title: "Metadata", blocks: [{ k: "kv", rows: [["event", String(h?.hookEvent ?? "")], ["exit code", String(h?.exitCode ?? "")]] }] }];
-  }
-  const b = prose(dropImageMarkers(sp.attrs.text ?? "", sp.attrs.images), L);
-  for (const img of imagesFor(sp.attrs.text, sp.attrs.images))
-    b.push({ k: "image", img });
-  return [{ title: "Content", blocks: b }];
+  const g = aggregate(sp);
+  const wall = spanDuration(sp);
+  const bars = [
+    { label: "Model", count: g.llm, value: g.llmTime, display: dur(g.llmTime), icon: "model" },
+    ...[...g.byTool].sort((a, b) => b[1].total - a[1].total).slice(0, 9).map(([name, t]) => ({ label: name, count: t.n, value: t.total, display: dur(t.total) || "0ms", icon: CAT_ICON2[toolCategory(name)] ?? "other", ...t.err ? { failed: t.err } : {} }))
+  ].filter((r) => r.count);
+  if (bars.length)
+    out.push(sec("breakdown", "Where the time went", [{ k: "bars", note: `Summed time per kind of work. Calls can overlap, so this can exceed the wall time of ${dur(wall) || "—"}.`, rows: bars }]));
+  const m = sp.attrs.agentMeta ?? {};
+  const rows = [];
+  const add = (label, v, tone) => v != null && v !== "" && rows.push({ label, value: String(v), ...tone ? { tone } : {} });
+  add("Agent type", m.agentType ?? sp.attrs.agentType, "accent");
+  add("Description", m.description);
+  add("Agent id", sp.attrs.agentId);
+  if (sp.attrs.fork)
+    add("Fork", "yes (inherits the parent's context)");
+  add("Origin", sp.attrs.origin);
+  if (sp.attrs.reportedDurationMs != null)
+    add("Reported", `${dur(sp.attrs.reportedDurationMs / 1000)} (agent's own timer)`);
+  if (sp.attrs.interrupted)
+    add("Interrupted", "yes", "warn");
+  add("Model calls", `${g.llm}, ${dur(g.llmTime) || "0ms"} in total`);
+  add("Tool calls", `${g.tool}, ${dur(g.toolTime) || "0ms"} in total`);
+  add("Tokens", `${num(g.tokens.input + g.tokens.cacheRead + g.tokens.cacheWrite)} in, ${num(g.tokens.output)} out`);
+  add("Models", [...g.models].map(([k, n]) => `${k} ×${n}`).join(", "));
+  out.push(sec("meta", "Details", [{ k: "facts", rows }], { collapse: "closed" }));
+  return out;
 }
-function observationJson(sp, now, full) {
+function hook(sp, cx) {
+  const h = sp.attrs.hook;
+  const b = [];
+  if (h?.command)
+    b.push({ k: "heading", text: "Command" }, ...code(h.command, cx.L, { wrap: true, lang: "bash" }));
+  for (const k of ["stdout", "stderr", "content"])
+    if (h?.[k] && String(h[k]).trim() && String(h[k]).trim() !== "{}")
+      b.push({ k: "heading", text: capitalize(k) }, ...code(String(h[k]), cx.L, { wrap: true }));
+  for (const i of sp.attrs.hooks ?? [])
+    b.push({ k: "heading", text: dur((i.durationMs ?? 0) / 1000) || "0ms" }, ...code(String(i.command ?? ""), cx.L, { wrap: true, lang: "bash" }));
+  return [
+    sec("hook", "Hook", b.length ? b : [{ k: "text", text: "(nothing recorded)", tone: "muted", italic: true }]),
+    sec("meta", "Details", [{ k: "facts", rows: [{ label: "Event", value: String(h?.hookEvent ?? "") }, { label: "Exit code", value: String(h?.exitCode ?? "") }] }], { collapse: "closed" })
+  ];
+}
+function rawJson(sp, now, full) {
   const clipStr = (v) => {
     if (typeof v === "string")
-      return full || v.length <= 600 ? v : v.slice(0, 600) + `… (${v.length.toLocaleString()} chars)`;
+      return full || v.length <= 600 ? v : v.slice(0, 600) + `… (${v.length.toLocaleString("en-US")} chars)`;
     if (Array.isArray(v))
       return v.map(clipStr);
     if (v && typeof v === "object")
@@ -3760,21 +4104,9 @@ function observationJson(sp, now, full) {
 }
 
 // src/orca/service.ts
-function plain(md) {
-  return md.replace(/```[\s\S]*?```/g, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*\*|`/g, "").replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "");
-}
-function scriptLabel(src) {
-  const names = [...src.matchAll(/\btools\.(\w+)\s*\(/g)].map((m) => m[1]);
-  const cmds = [...src.matchAll(/\bcmd\s*:\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/\\(.)/g, (_, c) => c === "n" || c === "t" ? " " : c));
-  if (names.length === 1 && cmds.length === 1)
-    return `${names[0]} ${cmds[0]}`;
-  const counts = new Map;
-  for (const n of names)
-    counts.set(n, (counts.get(n) ?? 0) + 1);
-  return [...counts].map(([k, c]) => c > 1 ? `${k} ×${c}` : k).join(", ");
-}
 var MAX_ANSWER = 900000;
 var IMAGE_CHUNK = 700000;
+var PAGE = 800;
 var refs = null;
 var refsAt = 0;
 var open = new Map;
@@ -3820,259 +4152,94 @@ function get(agent, id) {
   }
   return o;
 }
-var isFastHook = (c) => c.kind === "hook" && !c.error && (c.duration ?? 0) < 0.25;
-var visible = (list, hooks) => hooks ? list : list.filter((c) => !isFastHook(c));
-function soleAgent(sp, hooks) {
-  if (sp.kind !== "tool")
-    return null;
-  const list = visible(sp.children, hooks);
-  return list.length === 1 && list[0].kind === "agent" ? list[0] : null;
+function spanOf(o, id) {
+  const sp = id === o.h.root.id ? o.h.root : o.byId.get(id);
+  if (!sp)
+    throw Object.assign(new Error("unknown span"), { code: "not_found" });
+  return sp;
 }
-function kidsOf(sp, hooks) {
-  return visible((soleAgent(sp, hooks) ?? sp).children, hooks);
-}
-function shownAs(sp, hooks) {
-  return sp.kind === "agent" && sp.parent && soleAgent(sp.parent, hooks) === sp ? sp.parent : sp;
-}
-function diffSize(sp) {
-  let d = null;
-  const inp = typeof sp.attrs.input === "string" ? sp.attrs.input : sp.attrs.input;
-  try {
-    if (sp.attrs.patch?.length)
-      d = unifiedFromHunks(sp.attrs.patch);
-    else if (typeof sp.attrs.unifiedDiff === "string")
-      d = unifiedFromPiDiff(sp.attrs.unifiedDiff, "");
-    else if (inp && typeof inp === "object") {
-      const o = inp.old_string ?? inp.oldString ?? inp.old_str ?? inp.oldText;
-      const n = inp.new_string ?? inp.newString ?? inp.new_str ?? inp.newText;
-      if (typeof n === "string" && typeof (o ?? "") === "string" && (("old_string" in inp) || ("oldString" in inp) || ("old_str" in inp) || ("oldText" in inp)))
-        d = unifiedFromStrings(o ?? "", n);
-      else if (typeof inp.input === "string" && inp.input.includes("*** Begin Patch"))
-        d = unifiedFromApplyPatch(inp.input).map((f) => f.diff).join(`
-`);
-    } else if (typeof inp === "string" && inp.includes("*** Begin Patch"))
-      d = unifiedFromApplyPatch(inp).map((f) => f.diff).join(`
-`);
-  } catch {}
-  if (!d)
-    return;
-  let add = 0, del = 0;
-  for (const l of d.split(`
-`)) {
-    if (l.startsWith("+++") || l.startsWith("---"))
-      continue;
-    if (l[0] === "+")
-      add++;
-    else if (l[0] === "-")
-      del++;
-  }
-  return add || del ? { add, del } : undefined;
-}
-function row(sp, hooks = false) {
-  const u = sp.attrs.usage;
-  const r = {
-    id: sp.id,
-    kind: sp.kind,
-    name: sp.name.length > 300 ? sp.name.slice(0, 299) + "…" : sp.name,
-    start: sp.kind === "turn" || sp.kind === "agent" || sp.kind === "session" ? sp.subtreeStart() : sp.start,
-    end: sp.kind === "turn" || sp.kind === "agent" || sp.kind === "session" ? sp.subtreeEnd() : sp.end,
-    dur: spanDuration(sp),
-    error: sp.error,
-    open: sp.open,
-    kids: kidsOf(sp, hooks).length
-  };
-  if (sp.kind === "llm") {
-    r.model = String(sp.attrs.model ?? "");
-    r.calls = (sp.attrs.calls ?? []).slice(0, 8);
-    r.timing = sp.attrs.timing;
-    const text = (sp.attrs.text ?? []).filter(Boolean).join(" ");
-    const think = (sp.attrs.thinking ?? []).filter((t) => t && !t.startsWith("[")).join(" ");
-    const say = oneLine(plain(text), 220), thought = oneLine(plain(think), 220);
-    if (say)
-      r.say = say;
-    else if (thought)
-      r.say = thought, r.sayIsThinking = true;
-    if (u) {
-      r.tokIn = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
-      r.tokOut = u.output ?? 0;
-    }
-  } else if (sp.kind === "tool" || sp.kind === "server") {
-    r.tool = sp.attrs.tool;
-    r.llm = sp.attrs.llm;
-    r.cat = toolCategory(sp.attrs.tool ?? "");
-    const i = sp.name.indexOf(" · ");
-    r.label = i >= 0 ? sp.name.slice(i + 3) : "";
-    const nested = sp.children.filter((c) => c.kind === "tool");
-    if (nested.length === 1) {
-      const n = nested[0], j2 = n.name.indexOf(" · ");
-      r.label = `${n.attrs.tool ?? "tool"}${j2 >= 0 ? " " + n.name.slice(j2 + 3) : ""}`;
-    } else if (nested.length > 1) {
-      const counts = new Map;
-      for (const n of nested)
-        counts.set(String(n.attrs.tool ?? "tool"), (counts.get(String(n.attrs.tool ?? "tool")) ?? 0) + 1);
-      r.label = [...counts].map(([k, c]) => c > 1 ? `${k} ×${c}` : k).join(", ");
-    } else if (/\btools\.\w+\s*\(/.test(r.label)) {
-      const src = typeof sp.attrs.input === "string" ? sp.attrs.input : typeof sp.attrs.input?.input === "string" ? sp.attrs.input.input : r.label;
-      r.label = oneLine(scriptLabel(src), 200) || r.label;
-    }
-    const ag = soleAgent(sp, hooks);
-    if (ag)
-      r.subagent = true;
-    const ec = sp.attrs.resultMeta?.exitCode;
-    if (typeof ec === "number")
-      r.exit = ec;
-    if (r.cat === "edit" || /patch/i.test(r.tool ?? ""))
-      r.diff = diffSize(sp);
-  } else if (sp.kind === "turn" || sp.kind === "agent" || sp.kind === "session") {
-    const g = aggregate(sp);
-    r.tokIn = g.tokens.input + g.tokens.cacheRead + g.tokens.cacheWrite;
-    r.tokOut = g.tokens.output;
-    r.steps = g.llm;
-    r.tools = g.tool;
-    r.errors = g.errors;
-    if (sp.kind === "turn") {
-      r.index = sp.attrs.index;
-      r.prompt = promptLabel(sp.attrs.prompt ?? "", 400);
-    } else if (sp.kind === "agent")
-      r.prompt = oneLine(String(sp.attrs.prompt ?? ""), 400);
-  }
-  return r;
-}
+var tree = (hooks) => ({ hooks: !!hooks });
+var rows = (list, o) => list.map((c) => buildRow(c, o));
 function listSessions(input = {}) {
-  const rows = sessions(!!input.refresh).slice(0, 3000).map((r) => {
+  const list = sessions(!!input.refresh).slice(0, 3000).map((r) => {
     const a = ADAPTERS.find((x) => x.id === r.agent);
     return { agent: r.agent, agentLabel: a.label, color: a.color, id: r.id, title: r.title.slice(0, 300), cwd: r.cwd, updated: r.updated, size: r.size };
   });
-  return { sessions: rows, agents: ADAPTERS.map((a) => ({ id: a.id, label: a.label, color: a.color })) };
+  return { v: SPEC_VERSION, sessions: list, agents: ADAPTERS.map((a) => ({ id: a.id, label: a.label, color: a.color })) };
 }
 function openTrace(input) {
   const o = get(input.agent, input.id);
-  const m = o.h.meta();
-  const g = aggregate(o.h.root);
-  const turns = o.h.root.children.filter((c) => c.kind === "turn");
+  const a = ADAPTERS.find((x) => x.id === o.ref.agent);
+  const run = buildRun(o.h.root, o.h.meta(), { id: a.id, label: a.label, color: a.color }, tree(input.hooks));
   let maxTurn = 0.001;
-  for (const t of turns) {
-    const s = t.subtreeStart(), e = t.subtreeEnd();
-    if (s != null && e != null)
-      maxTurn = Math.max(maxTurn, e - s);
-  }
-  return {
-    version: o.version,
-    meta: { ...m, agent: o.ref.agent, id: o.ref.id },
-    root: row(o.h.root),
-    stats: {
-      turns: turns.length,
-      llm: g.llm,
-      tool: g.tool,
-      agent: g.agent,
-      errors: g.errors,
-      quickHooks: [...o.h.root.walk()].filter(isFastHook).length,
-      llmTime: g.llmTime,
-      toolTime: g.toolTime,
-      tokIn: g.tokens.input + g.tokens.cacheRead + g.tokens.cacheWrite,
-      tokOut: g.tokens.output,
-      models: [...g.models].map(([k, n]) => ({ model: k, n })),
-      byTool: [...g.byTool].sort((a, b) => b[1].total - a[1].total).slice(0, 25).map(([name, t]) => ({ name, n: t.n, err: t.err, total: t.total, max: t.max, p50: [...t.durs].sort((a, b) => a - b)[Math.floor(t.durs.length / 2)] ?? 0 }))
-    },
-    maxTurn,
-    turns: turns.map((t) => ({ id: t.id, index: t.attrs.index, label: promptLabel(t.attrs.prompt ?? "", 120), start: t.subtreeStart(), dur: spanDuration(t), errors: aggregate(t).errors, open: [...t.walk()].some((x) => x.open) })),
-    lastWrite: o.h.lastWrite()
-  };
+  for (const t of run.turns)
+    if (t.dur != null)
+      maxTurn = Math.max(maxTurn, t.dur);
+  return { v: SPEC_VERSION, version: o.version, session: { agent: o.ref.agent, id: o.ref.id }, run, maxTurn, lastWrite: o.h.lastWrite() };
 }
 function children(input) {
   const o = get(input.agent, input.id);
-  const sp = input.span === o.h.root.id ? o.h.root : o.byId.get(input.span);
-  if (!sp)
-    throw Object.assign(new Error("unknown span"), { code: "not_found" });
+  const sp = spanOf(o, input.span);
   const offset = input.offset ?? 0;
-  const limit = Math.min(input.limit ?? 800, 2000);
-  const list = kidsOf(sp, !!input.hooks);
-  const rows = list.slice(offset, offset + limit).map((c) => row(c, !!input.hooks));
-  return { span: sp.id, total: list.length, offset, rows, version: o.version };
+  const limit = Math.min(input.limit ?? PAGE, 2000);
+  const list = kidsOf(sp, tree(input.hooks));
+  return { v: SPEC_VERSION, span: sp.id, total: list.length, offset, rows: rows(list.slice(offset, offset + limit), tree(input.hooks)), version: o.version };
 }
-function wire(cards, o, sp) {
-  let n = 0;
-  return cards.map((c) => ({
-    title: c.title,
-    tone: c.tone,
-    blocks: c.blocks.map((b) => {
-      if (b.k !== "image")
-        return b;
-      const key = `${sp.id}#${n++}`;
-      o.images.set(key, b.img);
-      return { k: "image", key, mime: b.img.mime, bytes: Math.floor(b.img.b64.length * 3 / 4) };
-    })
-  }));
-}
-function fit(cards) {
-  let size2 = JSON.stringify(cards).length;
+function fit(spec) {
+  let size2 = JSON.stringify(spec).length;
   while (size2 > MAX_ANSWER) {
     let big = null;
     let bigLen = 0;
-    for (const c of cards)
-      for (const b of c.blocks) {
-        const key = b.k === "diff" ? "diff" : "text";
-        const v = b[key];
+    const scan = (blocks) => {
+      for (const b2 of blocks) {
+        if (b2.k === "fold")
+          scan(b2.blocks);
+        const key2 = b2.k === "diff" ? "patch" : "text";
+        const v = b2[key2];
         if (typeof v === "string" && v.length > bigLen)
-          big = { b, key }, bigLen = v.length;
+          big = { b: b2, key: key2 }, bigLen = v.length;
       }
+    };
+    for (const s of spec.sections)
+      scan(s.blocks);
     if (!big || bigLen < 2000)
       break;
+    const { b, key } = big;
     const keep = Math.max(1000, bigLen - (size2 - MAX_ANSWER) - 2000);
-    big.b[big.key] = big.b[big.key].slice(0, keep) + `
-… [${(bigLen - keep).toLocaleString()} more characters not sent to the panel]`;
-    if (big.key === "diff")
-      Object.assign(big.b, { k: "code", text: big.b.diff, lang: "diff" });
-    size2 = JSON.stringify(cards).length;
+    const cut = b[key].slice(0, keep) + `
+… [${(bigLen - keep).toLocaleString("en-US")} more characters not sent to the panel]`;
+    if (key === "patch") {
+      for (const k of Object.keys(b))
+        delete b[k];
+      Object.assign(b, { k: "code", text: cut, lang: "diff" });
+    } else
+      b[key] = cut;
+    spec.truncated = true;
+    size2 = JSON.stringify(spec).length;
   }
-  return cards;
+  return spec;
 }
 function detail(input) {
   const o = get(input.agent, input.id);
-  const sp = input.span === o.h.root.id ? o.h.root : o.byId.get(input.span);
-  if (!sp)
-    throw Object.assign(new Error("unknown span"), { code: "not_found" });
-  const cards = input.tab === "json" ? [{ title: "Observation", blocks: [{ k: "code", text: observationJson(sp, null, !!input.full), lang: "json" }] }] : wire(observationCards(sp, null, !!input.full), o, sp);
-  const turn = sp.turn();
-  let breakdown = null;
-  if (sp.kind === "turn" || sp.kind === "agent" || sp.kind === "session") {
-    const g = aggregate(sp);
-    breakdown = {
-      wall: spanDuration(sp),
-      llmTime: g.llmTime,
-      toolTime: g.toolTime,
-      llm: g.llm,
-      tool: g.tool,
-      tokens: g.tokens,
-      models: [...g.models].map(([model, n]) => ({ model, n })),
-      byTool: [...g.byTool].sort((a, b) => b[1].total - a[1].total).slice(0, 12).map(([name, t]) => ({ name, n: t.n, err: t.err, total: t.total, max: t.max }))
-    };
-  }
-  return {
-    breakdown,
-    node: row(sp),
-    turnIndex: turn?.attrs.index ?? null,
-    offset: turn && sp !== turn && sp.start != null && turn.start != null ? sp.start - turn.start : null,
-    cards: fit(cards),
-    version: o.version
-  };
+  const sp = spanOf(o, input.span);
+  const { spec, assets } = buildDetail(sp, { full: !!input.full, raw: !!input.raw || input.tab === "json" });
+  for (const [k, img] of assets)
+    o.images.set(k, img);
+  return { v: SPEC_VERSION, version: o.version, spec: fit(spec) };
 }
 function reveal(input) {
   const o = get(input.agent, input.id);
-  const hooks = !!input.hooks;
+  const t = tree(input.hooks);
   const found = o.byId.get(input.span);
   if (!found)
-    return { path: [], kids: [], select: null };
-  const sp = shownAs(found, hooks);
-  const chain = [];
-  for (let a = sp.parent;a; a = a.parent)
-    if (shownAs(a, hooks) === a)
-      chain.unshift(a);
+    return { v: SPEC_VERSION, path: [], kids: [], select: null, version: o.version };
+  const sp = shownAs(found, t);
+  const chain = pathTo(sp, t);
   const kids = chain.map((a) => {
-    const list = kidsOf(a, hooks);
-    return { span: a.id, total: list.length, rows: list.slice(0, 800).map((c) => row(c, hooks)) };
+    const list = kidsOf(a, t);
+    return { span: a.id, total: list.length, rows: rows(list.slice(0, PAGE), t) };
   });
-  return { path: chain.map((a) => a.id), kids, select: sp.id, version: o.version };
+  return { v: SPEC_VERSION, path: chain.map((a) => a.id), kids, select: sp.id, version: o.version };
 }
 function image(input) {
   const o = get(input.agent, input.id);
@@ -4081,7 +4248,8 @@ function image(input) {
     const spanId = input.key.slice(0, input.key.lastIndexOf("#"));
     const sp = o.byId.get(spanId) ?? (spanId === o.h.root.id ? o.h.root : undefined);
     if (sp)
-      wire(observationCards(sp, null, false), o, sp);
+      for (const [k, v] of buildDetail(sp).assets)
+        o.images.set(k, v);
     img = o.images.get(input.key);
   }
   if (!img)
@@ -4101,7 +4269,7 @@ function poll(input) {
       changed = true;
     }
   }
-  return { version: o.version, changed, lastWrite: lw, live: Date.now() / 1000 - lw < 120 };
+  return { v: SPEC_VERSION, version: o.version, changed, lastWrite: lw, live: Date.now() / 1000 - lw < 120 };
 }
 
 // src/orca/worker.ts
