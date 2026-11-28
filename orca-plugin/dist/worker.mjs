@@ -147,7 +147,17 @@ function pick(inp, keys) {
   }
   return;
 }
+function patchFiles(text) {
+  const files = [...text.matchAll(/\*\*\* (?:Update|Add|Delete) File: (.+)/g)].map((m) => tildify(m[1].trim()));
+  return files.length ? files[0] + (files.length > 1 ? ` +${files.length - 1} more` : "") : undefined;
+}
 function toolLabel(name, input) {
+  const patchText = typeof input === "string" ? input : typeof input?.input === "string" ? input.input : typeof input?.patch === "string" ? input.patch : "";
+  if (patchText.includes("*** Begin Patch")) {
+    const f = patchFiles(patchText);
+    if (f)
+      return `${name} · ${f}`;
+  }
   let inp = input;
   if (typeof inp === "string") {
     try {
@@ -172,11 +182,6 @@ function toolLabel(name, input) {
     p = pick(inp, ["pattern", "query", "Query", "regex", "glob", "path", "directory"]);
   else if (cat === "web")
     p = pick(inp, ["url", "Url", "query"]);
-  if (!p && name === "apply_patch" && typeof inp.input === "string") {
-    const m = inp.input.match(/\*\*\* (?:Update|Add|Delete) File: (.+)/);
-    if (m)
-      p = m[1];
-  }
   if (!p) {
     for (const v of Object.values(inp)) {
       if (typeof v === "string" && v) {
@@ -3835,6 +3840,8 @@ function diffSize(sp) {
   try {
     if (sp.attrs.patch?.length)
       d = unifiedFromHunks(sp.attrs.patch);
+    else if (typeof sp.attrs.unifiedDiff === "string")
+      d = unifiedFromPiDiff(sp.attrs.unifiedDiff, "");
     else if (inp && typeof inp === "object") {
       const o = inp.old_string ?? inp.oldString ?? inp.old_str ?? inp.oldText;
       const n = inp.new_string ?? inp.newString ?? inp.new_str ?? inp.newText;

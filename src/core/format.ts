@@ -118,7 +118,18 @@ function pick(inp: any, keys: string[]): string | undefined {
   return undefined
 }
 
+/** The files an apply_patch-style patch touches: "path", or "path +2 more". */
+function patchFiles(text: string): string | undefined {
+  const files = [...text.matchAll(/\*\*\* (?:Update|Add|Delete) File: (.+)/g)].map((m) => tildify(m[1]!.trim()))
+  return files.length ? files[0] + (files.length > 1 ? ` +${files.length - 1} more` : "") : undefined
+}
+
 export function toolLabel(name: string, input: any): string {
+  const patchText = typeof input === "string" ? input : typeof input?.input === "string" ? input.input : typeof input?.patch === "string" ? input.patch : ""
+  if (patchText.includes("*** Begin Patch")) {
+    const f = patchFiles(patchText)
+    if (f) return `${name} · ${f}`
+  }
   let inp = input
   if (typeof inp === "string") {
     try {
@@ -139,10 +150,6 @@ export function toolLabel(name: string, input: any): string {
     p = (st ? `[${st}] ` : "") + (d ?? "")
   } else if (cat === "search") p = pick(inp, ["pattern", "query", "Query", "regex", "glob", "path", "directory"])
   else if (cat === "web") p = pick(inp, ["url", "Url", "query"])
-  if (!p && name === "apply_patch" && typeof inp.input === "string") {
-    const m = inp.input.match(/\*\*\* (?:Update|Add|Delete) File: (.+)/)
-    if (m) p = m[1]
-  }
   if (!p) {
     for (const v of Object.values(inp)) {
       if (typeof v === "string" && v) {

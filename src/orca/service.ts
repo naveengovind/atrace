@@ -7,7 +7,7 @@ import { ADAPTERS, adapterFor } from "../adapters"
 import { fmtDur, oneLine, promptLabel, toolCategory, type ImageRef } from "../core/format"
 import type { AgentId, SessionHandle, SessionRef } from "../core/session"
 import { aggregate, Span, spanDuration } from "../core/span"
-import { imagesFor, observationCards, observationJson, unifiedFromApplyPatch, unifiedFromHunks, unifiedFromStrings, type Block, type Card } from "../ui/blocks"
+import { imagesFor, observationCards, observationJson, unifiedFromApplyPatch, unifiedFromPiDiff, unifiedFromHunks, unifiedFromStrings, type Block, type Card } from "../ui/blocks"
 
 /** Markdown as one plain line: drop emphasis, code ticks, heading marks and link targets. */
 function plain(md: string): string {
@@ -160,6 +160,7 @@ function diffSize(sp: Span): { add: number; del: number } | undefined {
   const inp = typeof sp.attrs.input === "string" ? sp.attrs.input : sp.attrs.input
   try {
     if (sp.attrs.patch?.length) d = unifiedFromHunks(sp.attrs.patch)
+    else if (typeof sp.attrs.unifiedDiff === "string") d = unifiedFromPiDiff(sp.attrs.unifiedDiff, "")
     else if (inp && typeof inp === "object") {
       const o = inp.old_string ?? inp.oldString ?? inp.old_str ?? inp.oldText
       const n = inp.new_string ?? inp.newString ?? inp.new_str ?? inp.newText
