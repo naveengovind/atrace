@@ -4593,6 +4593,13 @@ async function fetchRemote(id) {
   };
 }
 function activate(orca) {
+  const logged = new Set;
+  const logOnce = (m) => {
+    if (logged.has(m))
+      return;
+    logged.add(m);
+    orca.log(m);
+  };
   orca.panels.handle("sessions.list", guard(listSessions));
   const withRemote = (fn, refresh = false) => async (input) => {
     if (input?.agent === "remote" && (refresh || !hasRemote(input.id))) {
@@ -4620,10 +4627,10 @@ function activate(orca) {
     const base = { workspace: ctx.displayName ?? null, hostId };
     const focused = await focusedAgent(hostId, ctx.workspaceId, path).catch((e) => ({ error: String(e?.message ?? e) }));
     if ("error" in focused)
-      orca.log(`follow: couldn't read the focused pane (${focused.error})`);
+      logOnce(`follow: couldn't read the focused pane (${focused.error})`);
     let agent = "agent" in focused ? focused.agent : null;
     if (!agent) {
-      const listed = (await orca.host.call("agents.list", { workspaceId: ctx.workspaceId }).catch(() => ({ agents: [] })))?.agents ?? [];
+      const listed = (await orca.host.call("agents.list", input?.workspaceId ? { workspaceId: ctx.workspaceId } : {}).catch(() => ({ agents: [] })))?.agents ?? [];
       if ("pane" in focused && focused.pane)
         return out({ ...base, pane: focused.pane, note: listed.length ? undefined : `No agent is running in ${ctx.displayName}.` });
       const pick3 = pickFollow(listed.map((a) => ({ ...a, sessionId: a.sessionId ?? `t:${a.terminalId}` })), input?.pinned ?? null);

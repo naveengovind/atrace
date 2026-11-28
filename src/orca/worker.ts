@@ -147,6 +147,13 @@ async function fetchRemote(id: string): Promise<RemoteConversation> {
 }
 
 export default function activate(orca: Api): void {
+  // Follow polls every 2s; repeat the same problem in the log only once
+  const logged = new Set<string>()
+  const logOnce = (m: string) => {
+    if (logged.has(m)) return
+    logged.add(m)
+    orca.log(m)
+  }
   orca.panels.handle("sessions.list", guard(svc.listSessions))
   // remote runs: fetch the conversation through Orca first (always on open/poll, once otherwise)
   const withRemote = (fn: (input: any) => any, refresh = false) => async (input: any) => {
@@ -175,11 +182,12 @@ export default function activate(orca: Api): void {
     const hostId = await hostFor(ctx.workspaceId)
     const base = { workspace: ctx.displayName ?? null, hostId }
     const focused = await focusedAgent(hostId, ctx.workspaceId, path).catch((e: any) => ({ error: String(e?.message ?? e) }))
-    if ("error" in focused) orca.log(`follow: couldn't read the focused pane (${focused.error})`)
+    if ("error" in focused) logOnce(`follow: couldn't read the focused pane (${focused.error})`)
     let agent: any = "agent" in focused ? focused.agent : null
     if (!agent) {
       // no CLI answer, or the focused tab isn't an agent: the workspace's agents from the plugin API
-      const listed = (await orca.host.call("agents.list", { workspaceId: ctx.workspaceId }).catch(() => ({ agents: [] })))?.agents ?? []
+      // agents.list defaults to the focused workspace; an explicit id only for a caller's override
+      const listed = (await orca.host.call("agents.list", input?.workspaceId ? { workspaceId: ctx.workspaceId } : {}).catch(() => ({ agents: [] })))?.agents ?? []
       if ("pane" in focused && focused.pane) return out({ ...base, pane: focused.pane, note: listed.length ? undefined : `No agent is running in ${ctx.displayName}.` }) // a plain terminal tab: keep showing what's open
       const pick = pickFollow(listed.map((a: any) => ({ ...a, sessionId: a.sessionId ?? `t:${a.terminalId}` })), input?.pinned ?? null)
       if (!pick) return out({ ...base, note: `No agents are running in ${ctx.displayName ?? "the focused workspace"}. Start one there and this panel will switch to it.` })
