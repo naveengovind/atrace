@@ -1,12 +1,16 @@
 import { createCliRenderer, type KeyEvent, type MouseEvent, type ScrollBoxRenderable } from "@opentui/core"
 import { createRoot, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useMemo, useRef, useState } from "react"
+import { mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { ADAPTERS, adapterFor } from "../adapters"
 import { fmtDur, humanTokens, oneLine, tildify } from "../core/format"
 import type { AgentId, SessionHandle, SessionRef } from "../core/session"
 import { aggregate, Span } from "../core/span"
 import type { DetailTab } from "./detail"
 import { DetailView, spanSig, type ImageProtocol } from "./DetailView"
+import { imagesFor } from "./blocks"
 import { fit, LineView, padEnd, padStart, width, type Line, type Seg } from "./lines"
 import { axis, buildRows, hasKids, laneHeader, rowLine, type TreeState, type ViewMode } from "./tree"
 import { T, TYPE } from "./theme"
@@ -258,7 +262,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   const [flash, setFlash] = useState("")
   const [mode, setMode] = useState<ViewMode>("tree")
   const [tab, setTab] = useState<DetailTab>("preview")
-  const [imageProtocol, setImageProtocol] = useState<ImageProtocol>((process.env.ATRACE_IMAGES as ImageProtocol) === "kitty" ? "kitty" : "blocks")
+  const [imageProtocol, setImageProtocol] = useState<ImageProtocol>((["auto", "blocks", "kitty"].includes(process.env.ATRACE_IMAGES ?? "") ? process.env.ATRACE_IMAGES : "auto") as ImageProtocol)
   const scrollRef = useRef<ScrollBoxRenderable>(null)
   const lastWrite = useRef(handle.lastWrite())
   const initialized = useRef(false)
@@ -375,6 +379,26 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
     else expanded.add(sp.id)
     bump()
   }
+  const cycleImages = () => {
+    const next: ImageProtocol = imageProtocol === "auto" ? "blocks" : imageProtocol === "blocks" ? "kitty" : "auto"
+    setImageProtocol(next)
+    setFlash(next === "auto" ? "images: auto (kitty graphics when the terminal supports them)" : next === "kitty" ? "images: kitty graphics forced" : "images: block characters")
+  }
+  /** Write the selected observation's images to temp files and open them in the system viewer. */
+  const openImages = () => {
+    const imgs: { mime: string; b64: string }[] = []
+    if (sel) for (const x of [sel, ...(sel.kind === "llm" ? (sel.parent?.children ?? []) : [])]) imgs.push(...imagesFor(x.attrs.prompt ?? x.attrs.text, x.attrs.images))
+    if (sel?.kind === "llm" && sel.parent) imgs.push(...imagesFor(sel.parent.attrs.prompt, sel.parent.attrs.images))
+    if (!imgs.length) return setFlash("no images on this observation")
+    const dir = mkdtempSync(join(tmpdir(), "atrace-img-"))
+    const files = imgs.slice(0, 8).map((im, n) => {
+      const f = join(dir, `image-${n + 1}.${im.mime.split("/")[1]?.replace("jpeg", "jpg") ?? "png"}`)
+      writeFileSync(f, Buffer.from(im.b64, "base64"))
+      return f
+    })
+    Bun.spawn([process.platform === "darwin" ? "open" : "xdg-open", ...files], { stdout: "ignore", stderr: "ignore" })
+    setFlash(`opened ${files.length} image${files.length > 1 ? "s" : ""} in the system viewer`)
+  }
   const toParent = () => {
     const p = sel?.parent
     if (!p || sel === zoom) return
@@ -436,7 +460,8 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
       if (k.name === "pageup" || (k.ctrl && k.name === "u")) return sb?.scrollBy(-page)
       if (s === "g" || k.name === "home") return sb?.scrollTo(0)
       if (s === "G" || k.name === "end") return sb?.scrollTo(1e9)
-      if (s === "i") return setImageProtocol(imageProtocol === "blocks" ? "kitty" : "blocks")
+      if (s === "i") return cycleImages()
+      if (s === "p") return openImages()
       if (k.name === "tab" || k.name === "escape" || s === "o" || s === "q" || k.name === "left" || s === "h") {
         setMaxed(false)
         setFocus("tree")
@@ -539,8 +564,9 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
         if (!follow) move(rows.length - 1)
         return
       case "i":
-        setImageProtocol(imageProtocol === "blocks" ? "kitty" : "blocks")
-        return setFlash(imageProtocol === "blocks" ? "images: kitty graphics (sharp; needs a kitty-protocol terminal like Ghostty)" : "images: block characters")
+        return cycleImages()
+      case "p":
+        return openImages()
       case "H":
         setShowHooks(!showHooks)
         return setFlash(showHooks ? "hooks: only slow (≥250ms) or failed" : "hooks: all")
@@ -606,7 +632,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   if (typing) footer = [{ t: " search ", fg: T.bg, bg: T.accent, b: true }, { t: " " + query + "▏", fg: T.bright }, { t: "    enter to search · esc to cancel", fg: T.faint }]
   else if (flash) footer = [{ t: " " + flash, fg: T.accent }]
   else if (stats) footer = keys([["j/k", "scroll"], ["esc", "close"]])
-  else if (focus === "detail" || maxed) footer = keys([["j/k", "scroll"], ["space", "page"], ["g/G", "top/end"], ["v", "preview/json"], ["i", "image mode"], ["tab", "back to tree"]])
+  else if (focus === "detail" || maxed) footer = keys([["j/k", "scroll"], ["space", "page"], ["g/G", "top/end"], ["v", "preview/json"], ["p", "open images"], ["i", "image mode"], ["tab", "back to tree"]])
   else footer = keys([["↑↓", "move"], ["⏎", "fold"], ["t", "tree/timeline"], ["e", "expand"], ["z", "zoom"], ["/", "search"], ["tab", "detail"], ["v", "json"], ["o", "expand"], ["s", "stats"], ["f", "follow"], ["esc", "back"]])
 
   const bodyY = headerH

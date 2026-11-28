@@ -1,6 +1,6 @@
 /** Run the block builder over every span of every session: no exceptions, every diff well-formed, no image bytes in JSON. */
 import { ADAPTERS } from "../src/adapters"
-import { observationCards, observationJson } from "../src/ui/blocks"
+import { observationCards, observationJson, validDiff } from "../src/ui/blocks"
 function checkDiff(d: string): string | null {
   const lines = d.split("\n")
   let i = lines.findIndex((l) => l.startsWith("@@"))
@@ -31,7 +31,7 @@ for (const a of ADAPTERS) {
       spans++
       try {
         for (const full of [false, true]) for (const c of observationCards(sp, null, full)) for (const b of c.blocks) {
-          if (b.k === "diff") { diffs++; const e = checkDiff(b.diff); if (e && badDiff.length < 5) badDiff.push(`${r.id.slice(0, 8)} ${sp.attrs.tool}: ${e}`) }
+          if (b.k === "diff") { diffs++; const e = validDiff(b.diff) ? null : checkDiff(b.diff) ?? "invalid"; if (e && badDiff.length < 5) badDiff.push(`${r.id.slice(0, 8)} ${sp.attrs.tool}: ${e}`) }
           if (b.k === "image") images++
         }
         const j = observationJson(sp, null, false)

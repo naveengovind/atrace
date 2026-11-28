@@ -5,11 +5,13 @@
  */
 import { fmtDur, humanTokens, tildify, toolCategory, toolLabel, type ImageRef } from "../core/format"
 import { aggregate, Span, spanDuration, type Usage } from "../core/span"
+import { langForPath, sniffLang, splitHeredocs } from "./highlight"
+import { existsSync, readFileSync, statSync } from "node:fs"
 
 export type Block =
   | { k: "md"; text: string; muted?: boolean }
   | { k: "text"; text: string; fg?: string; italic?: boolean }
-  | { k: "code"; text: string; ft?: Filetype; numbers?: boolean; offset?: number; wrap?: boolean; label?: string; tone?: "error" | "cmd" }
+  | { k: "code"; text: string; ft?: Filetype; lang?: string; numbers?: boolean; offset?: number; wrap?: boolean; label?: string; tone?: "error" | "cmd" }
   | { k: "diff"; diff: string; ft?: Filetype; numbers: boolean; label?: string }
   | { k: "kv"; rows: [string, string, string?][] }
   | { k: "image"; img: ImageRef }
@@ -51,6 +53,12 @@ function capLines(s: string, n: number): { text: string; more: number } {
   return lines.length <= n ? { text: s, more: 0 } : { text: lines.slice(0, n).join("\n"), more: lines.length - n }
 }
 
+/** Syntax for a file path: bundled tree-sitter grammar if there is one, else a highlight.js language. */
+function syntaxFor(path: string | undefined): { ft?: Filetype; lang?: string } {
+  const ft = filetypeOf(path)
+  return ft ? { ft } : { lang: langForPath(path) }
+}
+
 function code(text: string, L: Limits, o: Omit<Extract<Block, { k: "code" }>, "k" | "text"> = {}): Block[] {
   const { text: t, more } = capLines(text.replace(/\t/g, "  "), L.code)
   const out: Block[] = [{ k: "code", text: t, ...o }]
@@ -63,6 +71,40 @@ function prose(text: string, L: Limits, muted = false): Block[] {
   const out: Block[] = [{ k: "md", text: t, muted }]
   if (text.length > L.text) out.push({ k: "more", text: `${(text.length - L.text).toLocaleString()} more characters — o to expand` })
   return out
+}
+
+const fileImages = new Map<string, ImageRef | null>()
+const IMG_EXT: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" }
+
+/**
+ * Images referenced by path in text ("[Image: source: /path.png]", or a line that is just an image path),
+ * loaded from disk when the file still exists. Combined with images embedded in the record, deduplicated.
+ */
+export function imagesFor(text: string | undefined, embedded: ImageRef[] | undefined): ImageRef[] {
+  const out: ImageRef[] = [...(embedded ?? [])]
+  if (!text) return out
+  const paths = new Set<string>()
+  for (const m of text.matchAll(/\[Image(?: #\d+)?:\s*source:\s*([^\]\n]+?)\]/g)) paths.add(m[1]!.trim())
+  for (const m of text.matchAll(/^\s*((?:~|\/)[^\n]*?\.(?:png|jpe?g|gif|webp))\s*$/gim)) paths.add(m[1]!.trim())
+  for (let p of [...paths].slice(0, 6)) {
+    if (p.startsWith("~")) p = (process.env.HOME ?? "") + p.slice(1)
+    let ref = fileImages.get(p)
+    if (ref === undefined) {
+      ref = null
+      try {
+        const mime = IMG_EXT[p.split(".").pop()!.toLowerCase()]
+        if (mime && existsSync(p) && statSync(p).size < 25_000_000) ref = { mime, b64: readFileSync(p).toString("base64") }
+      } catch {}
+      fileImages.set(p, ref)
+    }
+    if (ref && !out.some((x) => x.b64.length === ref!.b64.length && x.b64.slice(0, 64) === ref!.b64.slice(0, 64))) out.push(ref)
+  }
+  return out
+}
+
+/** "[image]" is how text flattening marks an image; drop it when the image itself is drawn. */
+function dropImageMarkers(text: string, images: unknown[] | undefined): string {
+  return images?.length ? text.replace(/^\s*\[image\]\s*$/gm, "").replace(/\n{3,}/g, "\n\n").trim() : text
 }
 
 function parseInput(inp: any): any {
@@ -153,6 +195,34 @@ export function unifiedFromApplyPatch(patch: string): { path: string; diff: stri
   return files
 }
 
+/** True when every hunk header's line counts match its body (raw tool output is often truncated or mixed). */
+export function validDiff(d: string): boolean {
+  const lines = d.split("\n")
+  let i = lines.findIndex((l) => l.startsWith("@@"))
+  if (i < 0) return false
+  while (i < lines.length) {
+    const m = lines[i]!.match(/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/)
+    if (!m) {
+      if (/^(diff --git|---|\+\+\+|index |new file|deleted file|similarity|rename)/.test(lines[i]!) || lines[i] === "") { i++; continue }
+      return false
+    }
+    const want = [Number(m[1] ?? 1), Number(m[2] ?? 1)]
+    let o = 0, n = 0
+    i++
+    while (i < lines.length && (o < want[0]! || n < want[1]!)) {
+      const c = lines[i]![0]
+      if (c === "-") o++
+      else if (c === "+") n++
+      else if (c === " " || lines[i] === "") (o++, n++)
+      else if (c === "\\") {}
+      else return false
+      i++
+    }
+    if (o !== want[0] || n !== want[1]) return false
+  }
+  return true
+}
+
 /** Pi's diff format ("   3 ctx", "+  4 added", "-  4 removed", "  ..." gaps; old-file numbers) → unified diff. */
 export function unifiedFromPiDiff(d: string, path = "file"): string | null {
   if (/^(---|@@)/m.test(d)) return d // already unified
@@ -204,7 +274,7 @@ export function toolInputBlocks(sp: Span, L: Limits): Block[] {
   const out: Block[] = []
   if (typeof inp === "string") {
     if (/apply_patch/.test(name) || inp.startsWith("*** Begin Patch")) return patchBlocks(inp, L)
-    return code(inp, L, { ft: /exec/.test(name) ? "javascript" : undefined, wrap: true })
+    return code(inp, L, /exec/.test(name) ? { ft: "javascript" } : { lang: sniffLang(inp), wrap: true })
   }
   if (!inp || typeof inp !== "object") return [{ k: "text", text: String(inp ?? "") }]
 
@@ -213,7 +283,14 @@ export function toolInputBlocks(sp: Span, L: Limits): Block[] {
   if (cmd != null && (cat === "shell" || typeof cmd === "string" || Array.isArray(cmd))) {
     const c = Array.isArray(cmd) ? (cmd.length === 3 && /sh$/.test(cmd[0]) ? cmd[2] : cmd.join(" ")) : String(cmd)
     if (str(inp.description)) out.push({ k: "text", text: inp.description, fg: "muted", italic: true })
-    out.push(...code(c, L, { tone: "cmd", wrap: true, label: "$" }))
+    for (const seg of splitHeredocs(c)) {
+      if (seg.kind === "cmd") out.push(...code(seg.text, L, { lang: "bash", wrap: true, label: "$" }))
+      else {
+        out.push({ k: "role", role: "heredoc", name: seg.label })
+        const syn = seg.path ? syntaxFor(seg.path) : { lang: seg.lang }
+        out.push(...code(seg.text, L, { ...syn, numbers: true }))
+      }
+    }
     const rest = Object.entries(inp).filter(([k, v]) => !["command", "cmd", "CommandLine", "script", "description"].includes(k) && v != null && v !== "")
     if (rest.length) out.push({ k: "kv", rows: rest.map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)]) })
     return out
@@ -238,7 +315,7 @@ export function toolInputBlocks(sp: Span, L: Limits): Block[] {
   // writes
   const content = pick(inp, ["content", "contents", "file_text", "text", "CodeContent"])
   if (path && content != null && (cat === "edit" || cat === "other")) {
-    return [{ k: "kv", rows: [["file", tildify(path)], ["size", `${content.split("\n").length} lines`]] }, ...code(content, L, { ft: filetypeOf(path), numbers: true })]
+    return [{ k: "kv", rows: [["file", tildify(path)], ["size", `${content.split("\n").length} lines`]] }, ...code(content, L, { ...syntaxFor(path), numbers: true })]
   }
   // todo / plan
   const todos = todoItems(inp)
@@ -255,7 +332,10 @@ export function toolInputBlocks(sp: Span, L: Limits): Block[] {
   const tail: Block[] = []
   for (const [k, v] of Object.entries(inp)) {
     if (v == null || v === "") continue
-    if (typeof v === "string" && (v.includes("\n") || v.length > 160)) tail.push({ k: "role", role: k }, ...code(v, L, { ft: filetypeOf(path), wrap: true }))
+    if (typeof v === "string" && (v.includes("\n") || v.length > 160)) {
+      const lang = /sql|query/i.test(k) ? "sql" : /script|code|command|cmd/i.test(k) ? "bash" : sniffLang(v)
+      tail.push({ k: "role", role: k }, ...code(v, L, path ? { ...syntaxFor(path), wrap: true } : { lang, wrap: true }))
+    }
     else if (typeof v === "object") tail.push({ k: "role", role: k }, ...code(JSON.stringify(v, null, 2), L, { ft: "javascript" }))
     else rows.push([k, k.toLowerCase().includes("path") ? tildify(String(v)) : String(v)])
   }
@@ -287,17 +367,18 @@ export function toolOutputBlocks(sp: Span, L: Limits): Block[] {
   if (sp.error) return [...out, ...code(text, L, { tone: "error", wrap: true })]
   if (cat === "read") {
     const stripped = stripLineNumbers(text)
-    if (stripped) return [...out, ...code(stripped.text, L, { ft: filetypeOf(path), numbers: true, offset: stripped.offset })]
-    return [...out, ...code(text, L, { ft: filetypeOf(path) })]
+    if (stripped) return [...out, ...code(stripped.text, L, { ...syntaxFor(path), numbers: true, offset: stripped.offset })]
+    return [...out, ...code(text, L, syntaxFor(path))]
   }
   if (cat === "web" || cat === "agent") return [...out, ...prose(text, L)]
-  const trimmed = text.trim()
-  if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+  const sniff = sniffLang(text)
+  if (sniff === "json") {
     try {
-      return [...out, ...code(JSON.stringify(JSON.parse(trimmed), null, 2), L, { ft: "javascript" })]
+      return [...out, ...code(JSON.stringify(JSON.parse(text.trim()), null, 2), L, { lang: "json" })]
     } catch {}
   }
-  return [...out, ...code(text, L)]
+  if (sniff === "diff") return [...out, ...(validDiff(text) ? [{ k: "diff", diff: text, numbers: true } as Block] : code(text, L, { lang: "diff" }))]
+  return [...out, ...code(text, L, { lang: sniff })]
 }
 
 // ------------------------------------------------------------------ observation cards
@@ -320,19 +401,19 @@ function generationCards(sp: Span, L: Limits): Card[] {
     prior.unshift(c)
   }
   if (!sibs.slice(0, idx).some((c) => c.kind === "llm") && parent?.attrs.prompt) {
-    input.push({ k: "role", role: "user" }, ...prose(parent.attrs.prompt, L))
-    for (const img of parent.attrs.images ?? []) input.push({ k: "image", img })
+    input.push({ k: "role", role: "user" }, ...prose(dropImageMarkers(parent.attrs.prompt, parent.attrs.images), L))
+    for (const img of imagesFor(parent.attrs.prompt, parent.attrs.images)) input.push({ k: "image", img })
   }
   for (const c of prior) {
     if (c.kind === "tool") {
       const s = callSummary(c)
       input.push({ k: "role", role: "tool", name: `${s.name}${s.summary ? " · " + s.summary : ""}`, error: c.error })
       const o = String(c.attrs.output ?? (c.open ? "(still running)" : ""))
-      input.push(...code(o || "(no output)", { ...L, code: Math.min(L.code, 12) }, { tone: c.error ? "error" : undefined }))
+      input.push(...code(o || "(no output)", { ...L, code: Math.min(L.code, 12) }, { tone: c.error ? "error" : undefined, lang: sniffLang(o) }))
       for (const img of c.attrs.images ?? []) input.push({ k: "image", img })
     } else if (c.kind === "event") {
-      input.push({ k: "role", role: c.name.split(" · ")[0] ?? "message" }, ...prose(c.attrs.text ?? "", { ...L, text: 1500 }, true))
-      for (const img of c.attrs.images ?? []) input.push({ k: "image", img })
+      input.push({ k: "role", role: c.name.split(" · ")[0] ?? "message" }, ...prose(dropImageMarkers(c.attrs.text ?? "", c.attrs.images), { ...L, text: 1500 }, true))
+      for (const img of imagesFor(c.attrs.text, c.attrs.images)) input.push({ k: "image", img })
     }
   }
   const output: Block[] = []
@@ -396,8 +477,8 @@ export function observationCards(sp: Span, now: number | null, full = false): Ca
   if (sp.kind === "turn" || sp.kind === "agent" || sp.kind === "session") {
     const cards: Card[] = []
     if (sp.attrs.prompt) {
-      const b: Block[] = [{ k: "role", role: "user" }, ...prose(sp.attrs.prompt, L)]
-      for (const img of sp.attrs.images ?? []) b.push({ k: "image", img })
+      const b: Block[] = [{ k: "role", role: "user" }, ...prose(dropImageMarkers(sp.attrs.prompt, sp.attrs.images), L)]
+      for (const img of imagesFor(sp.attrs.prompt, sp.attrs.images)) b.push({ k: "image", img })
       cards.push({ title: "Input", blocks: b })
     }
     if (sp.kind !== "session") {
@@ -426,13 +507,13 @@ export function observationCards(sp: Span, now: number | null, full = false): Ca
   if (sp.kind === "hook") {
     const h = sp.attrs.hook
     const b: Block[] = []
-    if (h?.command) b.push({ k: "role", role: "command" }, ...code(h.command, L, { wrap: true, tone: "cmd" }))
+    if (h?.command) b.push({ k: "role", role: "command" }, ...code(h.command, L, { wrap: true, lang: "bash" }))
     for (const k of ["stdout", "stderr", "content"]) if (h?.[k] && String(h[k]).trim() && String(h[k]).trim() !== "{}") b.push({ k: "role", role: k }, ...code(String(h[k]), L, { wrap: true }))
-    for (const i of sp.attrs.hooks ?? []) b.push({ k: "role", role: fmtDur((i.durationMs ?? 0) / 1000) }, ...code(String(i.command ?? ""), L, { wrap: true, tone: "cmd" }))
+    for (const i of sp.attrs.hooks ?? []) b.push({ k: "role", role: fmtDur((i.durationMs ?? 0) / 1000) }, ...code(String(i.command ?? ""), L, { wrap: true, lang: "bash" }))
     return [{ title: "Hook", blocks: b }, { title: "Metadata", blocks: [{ k: "kv", rows: [["event", String(h?.hookEvent ?? "")], ["exit code", String(h?.exitCode ?? "")]] }] }]
   }
-  const b: Block[] = prose(sp.attrs.text ?? "", L)
-  for (const img of sp.attrs.images ?? []) b.push({ k: "image", img })
+  const b: Block[] = prose(dropImageMarkers(sp.attrs.text ?? "", sp.attrs.images), L)
+  for (const img of imagesFor(sp.attrs.text, sp.attrs.images)) b.push({ k: "image", img })
   return [{ title: "Content", blocks: b }]
 }
 

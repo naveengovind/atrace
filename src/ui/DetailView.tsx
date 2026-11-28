@@ -6,6 +6,7 @@ import { Span } from "../core/span"
 import { observationCards, observationJson, type Block, type Card } from "./blocks"
 import { detailHeader, type DetailTab } from "./detail"
 import { LineView, fit } from "./lines"
+import { HLJS_STYLES, highlight } from "./highlight"
 import { T, TYPE } from "./theme"
 
 let cachedStyle: SyntaxStyle | null = null
@@ -31,6 +32,7 @@ function useSyntax(): SyntaxStyle {
         "markup.raw": c("#a5d6a7"), "markup.raw.block": c("#d4d4d8"), "markup.link": c("#93c5fd", { underline: true }), "markup.link.url": c("#93c5fd", { underline: true }),
         "markup.link.label": c("#93c5fd"), "markup.list": c("#a1a1aa"), "markup.quote": c("#a1a1aa", { italic: true }),
         "punctuation.special": c("#71717a"), conceal: c("#52525b"),
+        ...Object.fromEntries(Object.entries(HLJS_STYLES).map(([k, [hex, extra]]) => [k, c(hex, (extra ?? {}) as Record<string, boolean>)])),
       },
       r.nativeScene!,
     )
@@ -43,7 +45,7 @@ const ROLE: Record<string, string> = {
   error: T.error, added: T.ok, deleted: T.error, modified: T.warn, command: TYPE.hook!.fg,
 }
 
-export type ImageProtocol = "blocks" | "kitty"
+export type ImageProtocol = "auto" | "blocks" | "kitty"
 
 function BlockView({ b, first, style, width, imageProtocol }: { b: Block; first: boolean; style: SyntaxStyle; width: number; imageProtocol: ImageProtocol }) {
   switch (b.k) {
@@ -65,9 +67,10 @@ function BlockView({ b, first, style, width, imageProtocol }: { b: Block; first:
     case "code": {
       const fg = b.tone === "error" ? T.error : b.tone === "cmd" ? T.bright : T.text
       const wrap = b.wrap ? "word" : "none"
+      const styled = !b.ft && b.lang && b.tone !== "error" ? highlight(b.text, b.lang, style) : null
       const body = b.ft
         ? <code content={b.text} filetype={b.ft} syntaxStyle={style} wrapMode={wrap} fg={fg} />
-        : <text content={b.text} wrapMode={wrap} fg={fg} />
+        : <text content={styled ?? b.text} wrapMode={wrap} fg={fg} />
       return (
         <box backgroundColor={T.code} paddingLeft={1} paddingRight={1} flexDirection="row" marginTop={0}>
           {b.label ? <text fg={T.faint}>{b.label + " "}</text> : null}
@@ -139,14 +142,42 @@ function BlockView({ b, first, style, width, imageProtocol }: { b: Block; first:
   }
 }
 
+/** Pixel size from the PNG / JPEG / GIF / WebP header (no full decode). */
+export function imageSize(b: Uint8Array): { w: number; h: number } | null {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength)
+  if (b.length > 24 && b[0] === 0x89 && b[1] === 0x50) return { w: dv.getUint32(16), h: dv.getUint32(20) }
+  if (b.length > 10 && b[0] === 0x47 && b[1] === 0x49) return { w: dv.getUint16(6, true), h: dv.getUint16(8, true) }
+  // WebP extended header: "RIFF....WEBPVP8X" + 24-bit width-1 / height-1
+  if (b.length > 30 && String.fromCharCode(b[8]!, b[9]!, b[10]!, b[11]!, b[12]!, b[13]!, b[14]!, b[15]!) === "WEBPVP8X")
+    return { w: 1 + (b[24]! | (b[25]! << 8) | (b[26]! << 16)), h: 1 + (b[27]! | (b[28]! << 8) | (b[29]! << 16)) }
+  if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8) {
+    let i = 2
+    while (i + 9 < b.length) {
+      if (b[i] !== 0xff) { i++; continue }
+      const m = b[i + 1]!
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { h: dv.getUint16(i + 5), w: dv.getUint16(i + 7) }
+      i += 2 + dv.getUint16(i + 2)
+    }
+  }
+  return null
+}
+
 function ImageBlock({ b64, mime, width, protocol }: { b64: string; mime: string; width: number; protocol: ImageProtocol }) {
   const bytes = useMemo(() => new Uint8Array(Buffer.from(b64, "base64")), [b64])
+  const dims = useMemo(() => imageSize(bytes), [bytes])
   const kb = Math.round(bytes.length / 1024)
-  const w = Math.max(10, Math.min(width - 6, 72))
+  // terminal cells are ~2:1 tall, so rows = cols * (h/w) / 2; cap the height and shrink the width to keep the aspect
+  const ratio = dims ? dims.h / dims.w : 0.6
+  let cols = Math.max(10, width - 4)
+  let rows = Math.max(3, Math.round((cols * ratio) / 2))
+  if (rows > 34) {
+    rows = 34
+    cols = Math.max(10, Math.round((rows * 2) / ratio))
+  }
   return (
-    <box flexDirection="column" marginTop={0}>
-      <image source={bytes} fit="fit" protocol={protocol} width={w} height={Math.max(6, Math.round(w * 0.32))} />
-      <text fg={T.faint}>{`${mime} · ${kb} KB`}</text>
+    <box flexDirection="column" marginTop={0} flexShrink={0}>
+      <image source={bytes} fit="fit" protocol={protocol} width={cols} height={rows} />
+      <text fg={T.faint}>{`${mime}${dims ? ` · ${dims.w}×${dims.h}` : ""} · ${kb} KB   p opens it full size`}</text>
     </box>
   )
 }

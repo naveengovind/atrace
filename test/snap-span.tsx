@@ -11,11 +11,12 @@ const [out, agent, sid, what, nth = "0", W = "110", H = "60", tab = "preview"] =
 const a = adapterFor(agent as any)
 const ref = a.discover().find((r) => r.id.startsWith(sid!))!
 const h = a.open(ref); h.poll()
-const pred = (s: any) => what === "images" ? !!s.attrs.images?.length : s.kind === what || s.attrs.tool === what
+const pred = (s: any) => what!.startsWith("text:") ? JSON.stringify([s.attrs.input, s.attrs.text, s.attrs.prompt]).includes(what!.slice(5))
+  : what === "images" ? !!s.attrs.images?.length : s.kind === what || s.attrs.tool === what
 const sp = [...h.root.walk()].filter(pred)[Number(nth)]
 if (!sp) throw new Error("no span " + what)
 const sref = createRef<ScrollBoxRenderable>()
-const t = await testRender(<DetailView sp={sp} sig={spanSig(sp)} now={null} width={Number(W)} height={Number(H)} tab={tab as any} full={false} focused imageProtocol="blocks" scrollRef={sref} />, { width: Number(W), height: Number(H) })
+const t = await testRender(<DetailView sp={sp} sig={spanSig(sp)} now={null} width={Number(W)} height={Number(H)} tab={tab as any} full={false} focused imageProtocol={(process.env.PROTO as any) ?? "auto"} scrollRef={sref} />, { width: Number(W), height: Number(H) })
 for (let i = 0; i < 25; i++) { await act(async () => { await Bun.sleep(60) }); await t.renderOnce() }
 if (process.env.SCROLL) {
   const before = t.captureCharFrame()

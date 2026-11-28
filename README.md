@@ -59,9 +59,14 @@ Preview/JSON tabs, Input / Output / Metadata cards; generations show chat-style 
 Tool calls are formatted by what they do, not dumped as JSON: shell commands as `$ cmd` with output,
 file reads with real line numbers and syntax highlighting, writes as the file, edits/patches as diffs
 (using the agent's recorded patch when there is one), todo lists as checklists, subagent prompts and
-replies as rendered markdown. Images in prompts and tool results are drawn inline: block characters by
-default, `i` (or `ATRACE_IMAGES=kitty`) switches to sharp kitty-protocol graphics in terminals such as Ghostty.
-Highlighting covers TS/TSX/JS/JSON/Markdown/Zig (the grammars OpenTUI bundles); other files show plain.
+replies as rendered markdown. Shell commands are highlighted as bash, and heredoc bodies are split out and
+highlighted as the language they're written to (`cat > x.tsx <<EOF`, `python3 - <<EOF`, `sqlite3 … <<SQL`).
+Syntax highlighting uses OpenTUI's tree-sitter grammars for TS/TSX/JS/Markdown/Zig and highlight.js
+(via lowlight) for ~35 more languages: bash, python, go, rust, sql, yaml, json, ruby, c/c++, java, …
+
+Images in prompts and tool results, and images referenced by path (`[Image: source: /path.png]`), are drawn
+inline with the kitty graphics protocol when the terminal supports it (Ghostty, kitty, WezTerm) and with
+block characters otherwise. `i` cycles auto / blocks / kitty, `p` opens the images full size in the system viewer.
 
 `↑↓/jk` move · `⏎/space` fold · `←→/hl` collapse/expand · `t` Tree ⇄ Timeline · `v` Preview ⇄ JSON ·
 `e`/`E` expand turn/all · `c` collapse · `z`/`x` zoom in/out · `/` search (names, inputs, outputs,
