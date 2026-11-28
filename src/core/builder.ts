@@ -3,12 +3,13 @@
  * into these calls; the builder owns turn detection, span nesting and timing rules, so all
  * agents end up as the same tree:  session → turn → llm / tool (→ hooks, subagent runs) / events.
  */
-import { clip, oneLine, promptLabel, toolLabel } from "./format"
+import { clip, oneLine, promptLabel, toolLabel, type ImageRef } from "./format"
 import { Span, type Usage } from "./span"
 
 export type Timing = "exact" | "inferred"
 
 export interface PromptOpts {
+  images?: ImageRef[]
   id?: string
   origin?: string | null
   meta?: boolean // injected/system content rather than something a person typed
@@ -35,6 +36,7 @@ export interface ToolCallOpts {
 }
 
 export interface ToolResultOpts {
+  images?: ImageRef[]
   output?: string
   error?: boolean | string
   meta?: Record<string, any>
@@ -103,6 +105,7 @@ export class TraceBuilder {
     const n = ++this.turnCount
     const t = new Span(o.id ?? `turn:${n}`, "turn", "", ts, ts)
     t.attrs = { index: n, prompt: clip(text), origin: o.origin ?? null, meta: !!o.meta }
+    if (o.images?.length) t.attrs.images = o.images
     labelTurn(t)
     this.root.add(t)
     this.cur = t
@@ -151,6 +154,7 @@ export class TraceBuilder {
     if (this.cur.attrs.meta && !o.meta && !this.cur.children.some((c) => c.kind === "llm")) {
       // a meta preamble opened the turn; the real prompt labels it
       Object.assign(this.cur.attrs, { prompt: clip(text), origin: o.origin ?? null, meta: false })
+      if (o.images?.length) this.cur.attrs.images = o.images
       labelTurn(this.cur)
       // injected context can be written long before the person types; the turn starts at the prompt
       if (ts != null && this.cur.start != null && ts > this.cur.start && !this.cur.children.length) {
@@ -160,7 +164,7 @@ export class TraceBuilder {
       return
     }
     const label = interrupt ? "interrupt" : o.meta ? "injected" : (o.origin ?? "message")
-    this.note(ts, label, text, { id: o.id })
+    this.note(ts, label, text, { id: o.id, images: o.images })
     if (interrupt) this.interrupt(ts)
   }
 
@@ -241,6 +245,7 @@ export class TraceBuilder {
     sp.end = end ?? sp.end ?? sp.start
     sp.open = false
     if (o.output != null) sp.attrs.output = clip(o.output)
+    if (o.images?.length) sp.attrs.images = o.images
     if (o.error) {
       sp.error = true
       if (typeof o.error === "string") sp.attrs.error = o.error.slice(0, 2000)
@@ -259,10 +264,11 @@ export class TraceBuilder {
     parent.add(sp)
   }
 
-  note(ts: number | null, label: string, text: string, o: { error?: boolean; id?: string; root?: boolean } = {}) {
+  note(ts: number | null, label: string, text: string, o: { error?: boolean; id?: string; root?: boolean; images?: ImageRef[] } = {}) {
     this.touch(ts)
     const sp = new Span(o.id ?? this.nextId("ev"), "event", `${label} · ${promptLabel(text, 70)}`, ts, ts)
     sp.attrs = { text: clip(text) }
+    if (o.images?.length) sp.attrs.images = o.images
     sp.error = !!o.error
     ;(o.root ? this.root : this.openContainer(ts)).add(sp)
   }

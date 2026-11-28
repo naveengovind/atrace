@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { homedir } from "node:os"
 import { TraceBuilder } from "../core/builder"
-import { contentText, oneLine, parseTs } from "../core/format"
+import { contentText, extractImages, oneLine, parseTs } from "../core/format"
 import { RebuildSession } from "../core/rebuild"
 import { peekFile, safeJson, type Adapter, type SessionRef } from "../core/session"
 
@@ -52,7 +52,7 @@ function build(path: string, ref: SessionRef) {
       if (m.role === "user") {
         const text = contentText(m.content)
         firstPrompt ||= text
-        b.prompt(ts, text, { id: e.id })
+        b.prompt(ts, text, { id: e.id, images: extractImages(m.content) })
       } else if (m.role === "assistant") {
         const u = m.usage
         const out = u?.output ?? 0
@@ -74,9 +74,11 @@ function build(path: string, ref: SessionRef) {
       } else if (m.role === "toolResult") {
         b.toolResult(m.toolCallId, parseTs(m.timestamp) ?? ts, {
           output: contentText(m.content), error: !!m.isError, durationMs: m.durationMs ?? m.details?.durationMs,
+          images: extractImages(m.content),
           meta: m.details && typeof m.details === "object"
             ? Object.fromEntries(Object.entries(m.details).filter(([, v]) => typeof v !== "object")) : undefined,
         })
+        if (typeof m.details?.diff === "string") { const t = b.tools.get(m.toolCallId); if (t) t.attrs.unifiedDiff = m.details.diff }
       } else if (m.role === "bashExecution") {
         b.note(ts, "user !cmd", `${m.command ?? ""}\n${contentText(m.output ?? m.content)}`, { id: e.id })
       } else b.touch(ts)

@@ -56,6 +56,13 @@ The layout follows Langfuse-style trace views: TRACE → SPAN (turn) → GENERAT
 observations on the left, with the selected observation on the right (header pills,
 Preview/JSON tabs, Input / Output / Metadata cards; generations show chat-style role cards).
 
+Tool calls are formatted by what they do, not dumped as JSON: shell commands as `$ cmd` with output,
+file reads with real line numbers and syntax highlighting, writes as the file, edits/patches as diffs
+(using the agent's recorded patch when there is one), todo lists as checklists, subagent prompts and
+replies as rendered markdown. Images in prompts and tool results are drawn inline: block characters by
+default, `i` (or `ATRACE_IMAGES=kitty`) switches to sharp kitty-protocol graphics in terminals such as Ghostty.
+Highlighting covers TS/TSX/JS/JSON/Markdown/Zig (the grammars OpenTUI bundles); other files show plain.
+
 `↑↓/jk` move · `⏎/space` fold · `←→/hl` collapse/expand · `t` Tree ⇄ Timeline · `v` Preview ⇄ JSON ·
 `e`/`E` expand turn/all · `c` collapse · `z`/`x` zoom in/out · `/` search (names, inputs, outputs,
 thinking), `n`/`N` · `tab` focus detail · `o` full-screen detail · `s` stats · `f` follow live ·
@@ -67,6 +74,8 @@ thinking), `n`/`N` · `tab` focus detail · `o` full-screen detail · `s` stats 
 bun install
 bun test                      # chunked-tail == whole-file parse
 bun test/verify-all.ts        # parse every session on this machine, check invariants
+bun test/verify-blocks.ts     # build every observation panel: no exceptions, valid diffs, no image bytes in JSON
+bun test/snap-span.tsx out.json claude <id> Edit 0   # render one observation panel headlessly
 bun test/snap.tsx out/ <id> e j j snap:name     # headless frames (KITTY=1 for kitty keys)
 uv run test/render.py out/*.json                # frames → PNG
 ```

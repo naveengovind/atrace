@@ -147,3 +147,41 @@ export function toolLabel(name: string, input: any): string {
   }
   return p ? `${name} · ${oneLine(tildify(p), 70)}` : name
 }
+
+export interface ImageRef {
+  mime: string
+  b64: string
+}
+
+const DATA_URL = /^data:(image\/[\w.+-]+);base64,(.+)$/s
+
+/** Pull images out of the content shapes the agents use (Anthropic, OpenAI, AI SDK, Pi, OpenCode files). */
+export function extractImages(c: any, cap = 6): ImageRef[] {
+  const out: ImageRef[] = []
+  const visit = (v: any, depth: number) => {
+    if (out.length >= cap || v == null || depth > 5) return
+    if (typeof v === "string") {
+      const m = v.length > 100 && v.startsWith("data:image/") ? v.match(DATA_URL) : null
+      if (m) out.push({ mime: m[1]!, b64: m[2]! })
+      return
+    }
+    if (Array.isArray(v)) {
+      for (const x of v) visit(x, depth + 1)
+      return
+    }
+    if (typeof v !== "object") return
+    const t = v.type
+    if (t === "image" && v.source?.data) out.push({ mime: v.source.media_type ?? "image/png", b64: v.source.data })
+    else if ((t === "image" || t === "input_image") && typeof (v.data ?? v.image ?? v.image_url) === "string") {
+      const raw = v.data ?? v.image ?? v.image_url
+      const m = raw.match(DATA_URL)
+      if (m) out.push({ mime: m[1]!, b64: m[2]! })
+      else if (raw.length > 100 && !raw.startsWith("http")) out.push({ mime: v.mimeType ?? v.mime_type ?? v.media_type ?? "image/png", b64: raw })
+    } else if ((t === "file" || v.mime) && typeof v.url === "string" && v.url.startsWith("data:image/")) {
+      const m = v.url.match(DATA_URL)
+      if (m) out.push({ mime: m[1]!, b64: m[2]! })
+    } else for (const k of ["content", "files", "source", "output", "result"]) if (k in v) visit(v[k], depth + 1)
+  }
+  visit(c, 0)
+  return out
+}

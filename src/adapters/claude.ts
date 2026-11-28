@@ -7,7 +7,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { homedir } from "node:os"
 import { TraceBuilder, linkChild } from "../core/builder"
-import { contentText, oneLine, parseTs } from "../core/format"
+import { contentText, extractImages, oneLine, parseTs } from "../core/format"
 import type { Usage } from "../core/span"
 import { Span } from "../core/span"
 import { JsonlTail, mtimeOf, peekFile, safeJson, type Adapter, type SessionHandle, type SessionRef } from "../core/session"
@@ -152,12 +152,16 @@ class ClaudeTranscript {
             if (typeof v === "number" || typeof v === "boolean" || (typeof v === "string" && v.length < 300)) meta[k] = v
         const sp = this.b.toolResult(r.tool_use_id, ts, {
           output: contentText(r.content), error: r.is_error ? (typeof tur === "string" ? tur : true) : false, meta,
+          images: extractImages(r.content),
         })
         if (sp && meta.agentId) sp.attrs.agentId = meta.agentId
+        // recorded edit hunks (real line numbers); the full original file is not kept
+        if (sp && results.length === 1 && Array.isArray(tur?.structuredPatch) && tur.structuredPatch.length)
+          sp.attrs.patch = tur.structuredPatch.slice(0, 50)
       }
       return
     }
-    this.b.prompt(ts, contentText(content), { id: d.uuid, origin: d.origin?.kind ?? null, meta: !!d.isMeta })
+    this.b.prompt(ts, contentText(content), { id: d.uuid, origin: d.origin?.kind ?? null, meta: !!d.isMeta, images: extractImages(content) })
   }
 
   private system(d: any, ts: number | null) {

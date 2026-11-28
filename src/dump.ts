@@ -50,6 +50,8 @@ export function dumpText(h: SessionHandle, maxDepth = 99, width = 40): string {
 export function toJson(sp: Span): any {
   return {
     id: sp.id, kind: sp.kind, name: sp.name, start: sp.start, end: sp.end, duration: spanDuration(sp),
-    error: sp.error, open: sp.open, attrs: sp.attrs, children: sp.children.map(toJson),
+    error: sp.error, open: sp.open,
+    attrs: sp.attrs.images ? { ...sp.attrs, images: sp.attrs.images.map((i: any) => ({ mime: i.mime, bytes: Math.floor((i.b64.length * 3) / 4) })) } : sp.attrs,
+    children: sp.children.map(toJson),
   }
 }

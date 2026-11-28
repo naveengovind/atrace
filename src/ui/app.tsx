@@ -1,11 +1,12 @@
-import { createCliRenderer, type KeyEvent, type MouseEvent } from "@opentui/core"
+import { createCliRenderer, type KeyEvent, type MouseEvent, type ScrollBoxRenderable } from "@opentui/core"
 import { createRoot, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { ADAPTERS, adapterFor } from "../adapters"
 import { fmtDur, humanTokens, oneLine, tildify } from "../core/format"
 import type { AgentId, SessionHandle, SessionRef } from "../core/session"
 import { aggregate, Span } from "../core/span"
-import { detailLines, type DetailTab } from "./detail"
+import type { DetailTab } from "./detail"
+import { DetailView, spanSig, type ImageProtocol } from "./DetailView"
 import { fit, LineView, padEnd, padStart, width, type Line, type Seg } from "./lines"
 import { axis, buildRows, hasKids, laneHeader, rowLine, type TreeState, type ViewMode } from "./tree"
 import { T, TYPE } from "./theme"
@@ -248,7 +249,6 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   const [showHooks, setShowHooks] = useState(false)
   const [follow, setFollow] = useState(follow0)
   const [focus, setFocus] = useState<"tree" | "detail">("tree")
-  const [detailTop, setDetailTop] = useState(0)
   const [maxed, setMaxed] = useState(false)
   const [stats, setStats] = useState(false)
   const [statsTop, setStatsTop] = useState(0)
@@ -258,6 +258,8 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   const [flash, setFlash] = useState("")
   const [mode, setMode] = useState<ViewMode>("tree")
   const [tab, setTab] = useState<DetailTab>("preview")
+  const [imageProtocol, setImageProtocol] = useState<ImageProtocol>((process.env.ATRACE_IMAGES as ImageProtocol) === "kitty" ? "kitty" : "blocks")
+  const scrollRef = useRef<ScrollBoxRenderable>(null)
   const lastWrite = useRef(handle.lastWrite())
   const initialized = useRef(false)
   const topRef = useRef(0)
@@ -338,7 +340,6 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   selId.current = rows[cur]?.sp.id ?? null
   const sel = rows[cur]?.sp
 
-  useEffect(() => setDetailTop(0), [sel?.id, tab])
   useEffect(() => {
     if (!flash) return
     const t = setTimeout(() => setFlash(""), 2500)
@@ -363,12 +364,6 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   if (cur >= top + listH) top = cur - listH + 1
   top = Math.max(0, Math.min(top, Math.max(0, rows.length - listH)))
   topRef.current = top
-
-  const detail = useMemo(
-    () => (sel ? detailLines(sel, Math.max(30, detailW - 2), now, maxed, tab) : [[{ t: "no observations yet", fg: T.muted }]]),
-    [sel?.id, version, detailW, maxed, tab, root],
-  )
-  const dTop = Math.max(0, Math.min(detailTop, detail.length - (detailH - 1)))
 
   // ---------------- actions
   const move = (to: number) => setCursor(Math.max(0, Math.min(rows.length - 1, to)))
@@ -433,13 +428,15 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
     }
     if (s === "v") return setTab(tab === "preview" ? "json" : "preview")
     if (focus === "detail" || maxed) {
-      const page = Math.max(1, detailH - 3)
-      if (k.name === "down" || s === "j") return setDetailTop(dTop + 1)
-      if (k.name === "up" || s === "k") return setDetailTop(Math.max(0, dTop - 1))
-      if (k.name === "pagedown" || s === " " || (k.ctrl && k.name === "d")) return setDetailTop(dTop + page)
-      if (k.name === "pageup" || (k.ctrl && k.name === "u")) return setDetailTop(Math.max(0, dTop - page))
-      if (s === "g" || k.name === "home") return setDetailTop(0)
-      if (s === "G" || k.name === "end") return setDetailTop(detail.length)
+      const sb = scrollRef.current
+      const page = Math.max(1, detailH - 8)
+      if (k.name === "down" || s === "j") return sb?.scrollBy(1)
+      if (k.name === "up" || s === "k") return sb?.scrollBy(-1)
+      if (k.name === "pagedown" || s === " " || (k.ctrl && k.name === "d")) return sb?.scrollBy(page)
+      if (k.name === "pageup" || (k.ctrl && k.name === "u")) return sb?.scrollBy(-page)
+      if (s === "g" || k.name === "home") return sb?.scrollTo(0)
+      if (s === "G" || k.name === "end") return sb?.scrollTo(1e9)
+      if (s === "i") return setImageProtocol(imageProtocol === "blocks" ? "kitty" : "blocks")
       if (k.name === "tab" || k.name === "escape" || s === "o" || s === "q" || k.name === "left" || s === "h") {
         setMaxed(false)
         setFocus("tree")
@@ -541,6 +538,9 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
         setFlash(follow ? "follow off" : "follow on · tracking the newest observation")
         if (!follow) move(rows.length - 1)
         return
+      case "i":
+        setImageProtocol(imageProtocol === "blocks" ? "kitty" : "blocks")
+        return setFlash(imageProtocol === "blocks" ? "images: kitty graphics (sharp; needs a kitty-protocol terminal like Ghostty)" : "images: block characters")
       case "H":
         setShowHooks(!showHooks)
         return setFlash(showHooks ? "hooks: only slow (≥250ms) or failed" : "hooks: all")
@@ -581,75 +581,109 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   lines.push(env)
   if (meta.notes?.length) lines.push([{ t: " ⚠ ", fg: T.warn }, { t: meta.notes.join("   ·   "), fg: "#a16207" }])
 
-  const body: Line[] = []
-  if (stats) {
-    body.push(...statsLines(zoom, W).slice(statsTop))
-  } else {
-    const tree: Line[] = []
-    if (!maxed) {
-      const tabBtn = (name: string, on: boolean): Seg => (on ? { t: ` ${name} `, fg: T.bright, bg: T.pill, b: true } : { t: ` ${name} `, fg: T.faint })
-      const toolbar: Line = [{ t: " " }, tabBtn("Tree", mode === "tree"), tabBtn("Timeline", mode === "timeline"), { t: "  t", fg: T.ghost }]
-      const searchSeg: Line = typing
-        ? [{ t: "⌕ ", fg: T.accent }, { t: query + "▏", fg: T.bright }, { t: " " }]
-        : matches.size ? [{ t: `⌕ ${query}  ${matches.size} hits `, fg: T.muted }] : [{ t: "⌕ search  / ", fg: T.ghost }]
-      tree.push(spread(toolbar, searchSeg, leftW))
-      if (mode === "tree") {
-        tree.push([{ t: padEnd("   Name", leftW - 21) + padStart("Tokens", 12) + padStart("Latency", 8) + " ", fg: T.faint }])
-      } else {
-        const ax = sel ? axis(sel, st, maxTurn, now) : null
-        tree.push([{ t: padEnd("   Name", leftW - laneW), fg: T.faint }, ...laneHeader(sel?.kind === "turn" && zoom.kind === "session" ? null : ax, laneW)])
-      }
-      for (let i = top; i < Math.min(rows.length, top + listH); i++)
-        tree.push(rowLine(rows[i]!, st, leftW, { selected: i === cur, match: matches.has(rows[i]!.sp.id), now, maxTurn, mode, laneW }))
-      if (!rows.length) tree.push([{ t: "  no observations", fg: T.muted }])
-      while (tree.length < treeH) tree.push([])
+  // tree panel (plain styled lines)
+  const tree: Line[] = []
+  if (!maxed && !stats) {
+    const tabBtn = (name: string, on: boolean): Seg => (on ? { t: ` ${name} `, fg: T.bright, bg: T.pill, b: true } : { t: ` ${name} `, fg: T.faint })
+    const toolbar: Line = [{ t: " " }, tabBtn("Tree", mode === "tree"), tabBtn("Timeline", mode === "timeline"), { t: "  t", fg: T.ghost }]
+    const searchSeg: Line = typing
+      ? [{ t: "⌕ ", fg: T.accent }, { t: query + "▏", fg: T.bright }, { t: " " }]
+      : matches.size ? [{ t: `⌕ ${query}  ${matches.size} hits `, fg: T.muted }] : [{ t: "⌕ search  / ", fg: T.ghost }]
+    tree.push(spread(toolbar, searchSeg, leftW))
+    if (mode === "tree") {
+      tree.push([{ t: padEnd("   Name", leftW - 21) + padStart("Tokens", 12) + padStart("Latency", 8) + " ", fg: T.faint }])
+    } else {
+      const ax = sel ? axis(sel, st, maxTurn, now) : null
+      tree.push([{ t: padEnd("   Name", leftW - laneW), fg: T.faint }, ...laneHeader(sel?.kind === "turn" && zoom.kind === "session" ? null : ax, laneW)])
     }
-    const det: Line[] = []
-    const focusC = focus === "detail" || maxed ? T.borderFocus : T.border
-    const scroll = detail.length > detailH - 1 ? ` ${dTop + 1}–${Math.min(detail.length, dTop + detailH - 1)} of ${detail.length} ` : ""
-    if (!wide && !maxed) det.push([{ t: "─".repeat(Math.max(0, W - scroll.length)), fg: focusC }, { t: scroll, fg: T.faint }])
-    else det.push(spread([{ t: maxed ? " Observation  (o / esc to close)" : " Observation", fg: focus === "detail" || maxed ? T.text : T.faint, b: true }], [{ t: scroll, fg: T.faint }], detailW))
-    for (const l of detail.slice(dTop, dTop + detailH - 1)) det.push([{ t: " " }, ...l])
-    while (det.length < detailH) det.push([])
-    if (maxed) body.push(...det)
-    else if (wide) for (let i = 0; i < bodyH; i++) body.push([...fit(tree[i] ?? [], leftW, T.bg), { t: "│", fg: focusC }, ...fit(det[i] ?? [], detailW, T.bg)])
-    else body.push(...tree.slice(0, treeH), ...det)
+    for (let i = top; i < Math.min(rows.length, top + listH); i++)
+      tree.push(rowLine(rows[i]!, st, leftW, { selected: i === cur, match: matches.has(rows[i]!.sp.id), now, maxTurn, mode, laneW }))
+    if (!rows.length) tree.push([{ t: "  no observations", fg: T.muted }])
+    while (tree.length < treeH) tree.push([])
   }
-  while (body.length < bodyH) body.push([])
-  lines.push(...body.slice(0, bodyH))
 
-  if (typing) lines.push([{ t: " search ", fg: T.bg, bg: T.accent, b: true }, { t: " " + query + "▏", fg: T.bright }, { t: "    enter to search · esc to cancel", fg: T.faint }])
-  else if (flash) lines.push([{ t: " " + flash, fg: T.accent }])
-  else if (stats) lines.push(keys([["j/k", "scroll"], ["esc", "close"]]))
-  else if (focus === "detail" || maxed) lines.push(keys([["j/k", "scroll"], ["space", "page"], ["v", "preview/json"], ["tab", "back to tree"]]))
-  else lines.push(keys([["↑↓", "move"], ["⏎", "fold"], ["t", "tree/timeline"], ["e", "expand"], ["z", "zoom"], ["/", "search"], ["tab", "detail"], ["v", "json"], ["o", "expand"], ["s", "stats"], ["f", "follow"], ["esc", "back"]]))
+  let footer: Line
+  if (typing) footer = [{ t: " search ", fg: T.bg, bg: T.accent, b: true }, { t: " " + query + "▏", fg: T.bright }, { t: "    enter to search · esc to cancel", fg: T.faint }]
+  else if (flash) footer = [{ t: " " + flash, fg: T.accent }]
+  else if (stats) footer = keys([["j/k", "scroll"], ["esc", "close"]])
+  else if (focus === "detail" || maxed) footer = keys([["j/k", "scroll"], ["space", "page"], ["g/G", "top/end"], ["v", "preview/json"], ["i", "image mode"], ["tab", "back to tree"]])
+  else footer = keys([["↑↓", "move"], ["⏎", "fold"], ["t", "tree/timeline"], ["e", "expand"], ["z", "zoom"], ["/", "search"], ["tab", "detail"], ["v", "json"], ["o", "expand"], ["s", "stats"], ["f", "follow"], ["esc", "back"]])
 
   const bodyY = headerH
-  const onMouseDown = (e: MouseEvent) => {
-    if (stats || maxed) return
+  const treeDown = (e: MouseEvent) => {
     const y = e.y - bodyY
-    if (wide ? e.x < leftW : y < treeH) {
-      if (y === 0) {
-        if (e.x < 8) setMode("tree")
-        else if (e.x < 19) setMode("timeline")
-        return
-      }
-      const i = top + y - 2
-      if (y >= 2 && i < rows.length) {
-        setFocus("tree")
-        if (i === cur) toggle(rows[i]!.sp)
-        else setCursor(i)
-      }
-    } else setFocus("detail")
+    if (y === 0) {
+      if (e.x < 8) setMode("tree")
+      else if (e.x < 19) setMode("timeline")
+      return
+    }
+    const i = top + y - 2
+    if (y >= 2 && i < rows.length) {
+      setFocus("tree")
+      if (i === cur) toggle(rows[i]!.sp)
+      else setCursor(i)
+    }
   }
-  const onMouseScroll = (e: MouseEvent) => {
-    const d = e.scroll?.direction === "up" ? -3 : e.scroll?.direction === "down" ? 3 : 0
-    if (stats) return setStatsTop((t) => Math.max(0, t + d))
-    const inDetail = maxed || (wide ? e.x > leftW : e.y - bodyY >= treeH)
-    if (inDetail) setDetailTop(Math.max(0, dTop + d))
-    else move(cur + d)
+  const treeScroll = (e: MouseEvent) => move(cur + (e.scroll?.direction === "up" ? -3 : e.scroll?.direction === "down" ? 3 : 0))
+  const focusC = focus === "detail" || maxed ? T.borderFocus : T.border
+  const dH = wide || maxed ? detailH : detailH - 1
+  const detailEl = sel ? (
+    <DetailView
+      sp={sel} sig={spanSig(sel)} now={now} width={detailW} height={dH} tab={tab} full={maxed}
+      focused={focus === "detail" || maxed} imageProtocol={imageProtocol} scrollRef={scrollRef}
+    />
+  ) : (
+    <text fg={T.muted}> no observations yet</text>
+  )
+  const treeEl = (
+    <box flexDirection="column" width={leftW} height={treeH} onMouseDown={treeDown} onMouseScroll={treeScroll}>
+      {tree.map((l, i) => (
+        <LineView key={i} line={fit(l, leftW, T.bg)} />
+      ))}
+    </box>
+  )
+  let bodyEl
+  if (stats) {
+    const sl = statsLines(zoom, W)
+    bodyEl = (
+      <box flexDirection="column" height={bodyH} onMouseScroll={(e: MouseEvent) => setStatsTop((t) => Math.max(0, t + (e.scroll?.direction === "up" ? -3 : 3)))}>
+        {sl.slice(statsTop, statsTop + bodyH).map((l, i) => (
+          <LineView key={i} line={fit(l, W, T.bg)} />
+        ))}
+      </box>
+    )
+  } else if (maxed) {
+    bodyEl = <box height={bodyH}>{detailEl}</box>
+  } else if (wide) {
+    bodyEl = (
+      <box flexDirection="row" height={bodyH}>
+        {treeEl}
+        <box width={1} height={bodyH} border={["left"]} borderColor={focusC} />
+        <box width={detailW} height={bodyH} onMouseDown={() => setFocus("detail")}>
+          {detailEl}
+        </box>
+      </box>
+    )
+  } else {
+    bodyEl = (
+      <box flexDirection="column" height={bodyH}>
+        {treeEl}
+        <LineView line={[{ t: "─".repeat(W), fg: focusC }]} />
+        <box height={dH} onMouseDown={() => setFocus("detail")}>
+          {detailEl}
+        </box>
+      </box>
+    )
   }
-  return <Screen lines={lines.slice(0, H)} w={W} onMouseDown={onMouseDown} onMouseScroll={onMouseScroll} />
+  return (
+    <box flexDirection="column" width="100%" height="100%" backgroundColor={T.bg}>
+      {lines.slice(0, headerH).map((l, i) => (
+        <LineView key={i} line={fit(l, W, T.bg)} />
+      ))}
+      {bodyEl}
+      <LineView line={fit(footer, W, T.bg)} />
+    </box>
+  )
 }
 
 function statsLines(root: Span, W: number): Line[] {

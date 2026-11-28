@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { homedir } from "node:os"
 import { TraceBuilder, linkChild } from "../core/builder"
-import { clip, contentText, oneLine, parseTs, toolLabel } from "../core/format"
+import { clip, contentText, extractImages, oneLine, parseTs, toolLabel } from "../core/format"
 import { JsonlTail, mtimeOf, safeJson, type Adapter, type SessionHandle, type SessionRef } from "../core/session"
 import { openReadonly } from "../core/sqlite"
 import { Span } from "../core/span"
@@ -205,7 +205,7 @@ class Rollout {
       const text = contentText(p.content)
       if (p.role === "user") {
         this.input(ts)
-        b.prompt(ts, text, { meta: INJECTED.test(text) })
+        b.prompt(ts, text, { meta: INJECTED.test(text), images: extractImages(p.content) })
       } else if (p.role === "assistant") {
         const sp = this.llm(ts)
         b.llm(sp.id, ts, { text })

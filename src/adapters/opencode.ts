@@ -11,7 +11,7 @@ import { join } from "node:path"
 import { homedir } from "node:os"
 import type { Database } from "bun:sqlite"
 import { TraceBuilder, linkChild } from "../core/builder"
-import { contentText, oneLine, parseTs } from "../core/format"
+import { contentText, extractImages, oneLine, parseTs } from "../core/format"
 import { RebuildSession } from "../core/rebuild"
 import type { Adapter, SessionRef } from "../core/session"
 import { openReadonly } from "../core/sqlite"
@@ -73,7 +73,7 @@ function buildV2(b: TraceBuilder, sid: string, onChild: (t: Span, c: string) => 
     const created = parseTs(d.time?.created)
     switch (r.type) {
       case "user":
-        b.prompt(created, d.text ?? contentText(d.content) ?? "", { id: r.id })
+        b.prompt(created, d.text ?? contentText(d.content) ?? "", { id: r.id, images: extractImages(d.files ?? d.content) })
         break
       case "synthetic":
         b.note(created, "injected", d.text ?? contentText(d.content) ?? "", { id: r.id })
