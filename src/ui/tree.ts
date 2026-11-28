@@ -3,13 +3,14 @@ import { Span, spanDuration } from "../core/span"
 import type { Line, Seg } from "./lines"
 import { padEnd, padStart, width } from "./lines"
 import { SHORT, T, TYPE } from "./theme"
+import { flatten, isQuickHook, kidsOf, QUICK_HOOK_S } from "../view/tree"
 
 export interface Row {
   sp: Span
   depth: number
 }
 
-export const SLOW_HOOK = 0.25
+export const SLOW_HOOK = QUICK_HOOK_S
 const EIGHTHS = " ▏▎▍▌▋▊▉"
 
 export interface TreeState {
@@ -21,24 +22,16 @@ export interface TreeState {
 export type ViewMode = "tree" | "timeline"
 
 export function visible(sp: Span, st: TreeState): boolean {
-  if (sp.kind === "hook" && !st.showHooks) return sp.error || (sp.duration ?? 0) >= SLOW_HOOK
-  return true
+  return st.showHooks || !isQuickHook(sp)
 }
 
-/** Rows start at the zoom root (the trace itself by default), Langfuse-style. */
+/** Rows start at the zoom root (the trace itself by default); the shared tree model decides what's under each. */
 export function buildRows(st: TreeState): Row[] {
-  const rows: Row[] = []
-  const rec = (sp: Span, depth: number) => {
-    if (!visible(sp, st)) return
-    rows.push({ sp, depth })
-    if (st.expanded.has(sp.id)) for (const c of sp.children) rec(c, depth + 1)
-  }
-  rec(st.zoom, 0)
-  return rows
+  return flatten(st.zoom, st.expanded, { hooks: st.showHooks })
 }
 
 export function hasKids(sp: Span, st: TreeState) {
-  return sp.children.some((c) => visible(c, st))
+  return kidsOf(sp, { hooks: st.showHooks }).length > 0
 }
 
 export function axis(sp: Span, st: TreeState, maxTurn: number, now: number | null): [number, number] | null {

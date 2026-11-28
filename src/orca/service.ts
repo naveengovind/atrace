@@ -7,6 +7,7 @@ import { ADAPTERS, adapterFor } from "../adapters"
 import { fmtDur, oneLine, promptLabel, toolCategory, type ImageRef } from "../core/format"
 import type { AgentId, SessionHandle, SessionRef } from "../core/session"
 import { aggregate, Span, spanDuration } from "../core/span"
+import { isQuickHook, kidsOf as treeKids, pathTo, shownAs as treeShownAs, soleAgent as treeSole } from "../view/tree"
 import { imagesFor, observationCards, observationJson, unifiedFromApplyPatch, unifiedFromPiDiff, unifiedFromHunks, unifiedFromStrings, type Block, type Card } from "../ui/blocks"
 
 /** Markdown as one plain line: drop emphasis, code ticks, heading marks and link targets. */
@@ -137,23 +138,10 @@ function get(agent: AgentId, id: string): Open {
   return o
 }
 
-const isFastHook = (c: Span) => c.kind === "hook" && !c.error && (c.duration ?? 0) < 0.25
-const visible = (list: Span[], hooks: boolean) => (hooks ? list : list.filter((c) => !isFastHook(c)))
-
-/** A tool whose only child is the subagent it started: the tree shows the subagent's steps right under the tool. */
-function soleAgent(sp: Span, hooks: boolean): Span | null {
-  if (sp.kind !== "tool") return null
-  const list = visible(sp.children, hooks)
-  return list.length === 1 && list[0]!.kind === "agent" ? list[0]! : null
-}
-/** The rows shown under a span in the tree. */
-function kidsOf(sp: Span, hooks: boolean): Span[] {
-  return visible((soleAgent(sp, hooks) ?? sp).children, hooks)
-}
-/** Tree rows stand for spans; a subagent folded into its tool is shown by that tool's row. */
-function shownAs(sp: Span, hooks: boolean): Span {
-  return sp.kind === "agent" && sp.parent && soleAgent(sp.parent, hooks) === sp ? sp.parent : sp
-}
+const tree = (hooks: boolean) => ({ hooks })
+const kidsOf = (sp: Span, hooks: boolean) => treeKids(sp, tree(hooks))
+const soleAgent = (sp: Span, hooks: boolean) => treeSole(sp, tree(hooks))
+const shownAs = (sp: Span, hooks: boolean) => treeShownAs(sp, tree(hooks))
 
 function diffSize(sp: Span): { add: number; del: number } | undefined {
   let d: string | null = null
@@ -267,7 +255,7 @@ export function openTrace(input: { agent: AgentId; id: string }) {
     root: row(o.h.root),
     stats: {
       turns: turns.length, llm: g.llm, tool: g.tool, agent: g.agent, errors: g.errors,
-      quickHooks: [...o.h.root.walk()].filter(isFastHook).length,
+      quickHooks: [...o.h.root.walk()].filter(isQuickHook).length,
       llmTime: g.llmTime, toolTime: g.toolTime,
       tokIn: g.tokens.input + g.tokens.cacheRead + g.tokens.cacheWrite, tokOut: g.tokens.output,
       models: [...g.models].map(([k, n]) => ({ model: k, n })),
@@ -360,8 +348,7 @@ export function reveal(input: { agent: AgentId; id: string; span: string; hooks?
   const found = o.byId.get(input.span)
   if (!found) return { path: [], kids: [], select: null }
   const sp = shownAs(found, hooks)
-  const chain: Span[] = []
-  for (let a = sp.parent; a; a = a.parent) if (shownAs(a, hooks) === a) chain.unshift(a)
+  const chain = pathTo(sp, tree(hooks))
   const kids = chain.map((a) => {
     const list = kidsOf(a, hooks)
     return { span: a.id, total: list.length, rows: list.slice(0, 800).map((c) => row(c, hooks)) }

@@ -12,6 +12,7 @@ import type { DetailTab } from "./detail"
 import { DetailView, spanSig, type ImageProtocol } from "./DetailView"
 import { imagesFor } from "./blocks"
 import { fit, LineView, padEnd, padStart, width, type Line, type Seg } from "./lines"
+import { shownAs } from "../view/tree"
 import { axis, buildRows, hasKids, laneHeader, rowLine, type TreeState, type ViewMode } from "./tree"
 import { T, TYPE } from "./theme"
 
@@ -400,7 +401,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
     setFlash(`opened ${files.length} image${files.length > 1 ? "s" : ""} in the system viewer`)
   }
   const toParent = () => {
-    const p = sel?.parent
+    const p = sel?.parent && shownAs(sel.parent, { hooks: showHooks }) // a folded subagent is shown by its tool's row
     if (!p || sel === zoom) return
     const i = rows.findIndex((r) => r.sp === p)
     if (i >= 0) move(i)
@@ -413,7 +414,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
         const hay = [sp.name, sp.attrs.prompt, sp.attrs.output, sp.attrs.text, sp.attrs.thinking, sp.attrs.input]
           .map((v) => (v == null ? "" : typeof v === "string" ? v : JSON.stringify(v))).join("\n").toLowerCase()
         if (hay.includes(ql)) {
-          hits.add(sp.id)
+          hits.add(shownAs(sp, { hooks: showHooks }).id)
           for (const a of sp.ancestors()) expanded.add(a.id)
         }
       }
