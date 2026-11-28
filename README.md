@@ -15,13 +15,11 @@ atrace --dump <id>      span tree as text       atrace --json <id>       span tr
 ## Install
 
 ```
-brew install naveengovind/tap/atrace        # macOS (Apple Silicon / Intel) and Linux (x64 / arm64)
-bun install -g github:naveengovind/atrace    # or run from source with Bun
+bun install -g github:naveengovind/atrace
 ```
 
-The Homebrew build is a single binary (Bun and OpenTUI's native library inside), so it needs nothing
-else installed. To read agents on another machine, install it there and run it in that machine's
-terminal (over SSH, in an Orca terminal, …): transcripts are read where they are written.
+Needs [Bun](https://bun.sh) (it runs the TypeScript directly). To read agents on another machine, install
+it there and run it in that machine's terminal: transcripts are read where they are written.
 
 ## Supported agents
 
