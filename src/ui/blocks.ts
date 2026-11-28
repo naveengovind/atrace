@@ -17,7 +17,7 @@ export type Block =
   | { k: "image"; img: ImageRef }
   | { k: "role"; role: string; name?: string; error?: boolean }
   | { k: "todo"; items: { text: string; status: string }[] }
-  | { k: "calls"; items: { name: string; summary: string; error?: boolean }[] }
+  | { k: "calls"; items: { name: string; summary: string; error?: boolean; id?: string }[] }
   | { k: "more"; text: string }
 
 export interface Card {
@@ -383,10 +383,10 @@ export function toolOutputBlocks(sp: Span, L: Limits): Block[] {
 
 // ------------------------------------------------------------------ observation cards
 
-function callSummary(c: Span): { name: string; summary: string; error?: boolean } {
+function callSummary(c: Span): { name: string; summary: string; error?: boolean; id?: string } {
   const label = toolLabel(c.attrs.tool ?? "tool", c.attrs.input)
   const i = label.indexOf(" · ")
-  return { name: c.attrs.tool ?? "tool", summary: i >= 0 ? label.slice(i + 3) : "", error: c.error }
+  return { name: c.attrs.tool ?? "tool", summary: i >= 0 ? label.slice(i + 3) : "", error: c.error, id: c.id }
 }
 
 function generationCards(sp: Span, L: Limits): Card[] {

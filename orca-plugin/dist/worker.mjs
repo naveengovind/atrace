@@ -3517,7 +3517,7 @@ function toolOutputBlocks(sp, L) {
 function callSummary(c) {
   const label = toolLabel(c.attrs.tool ?? "tool", c.attrs.input);
   const i = label.indexOf(" · ");
-  return { name: c.attrs.tool ?? "tool", summary: i >= 0 ? label.slice(i + 3) : "", error: c.error };
+  return { name: c.attrs.tool ?? "tool", summary: i >= 0 ? label.slice(i + 3) : "", error: c.error, id: c.id };
 }
 function generationCards(sp, L) {
   const parent = sp.parent;
@@ -3708,6 +3708,9 @@ function observationJson(sp, now, full) {
 }
 
 // src/orca/service.ts
+function plain(md) {
+  return md.replace(/```[\s\S]*?```/g, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/(\*\*|__|`)/g, "").replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "");
+}
 var MAX_ANSWER = 900000;
 var IMAGE_CHUNK = 700000;
 var refs = null;
@@ -3755,7 +3758,40 @@ function get(agent, id) {
   }
   return o;
 }
-function row(sp) {
+var isFastHook = (c) => c.kind === "hook" && !c.error && (c.duration ?? 0) < 0.25;
+function diffSize(sp) {
+  let d = null;
+  const inp = typeof sp.attrs.input === "string" ? sp.attrs.input : sp.attrs.input;
+  try {
+    if (sp.attrs.patch?.length)
+      d = unifiedFromHunks(sp.attrs.patch);
+    else if (inp && typeof inp === "object") {
+      const o = inp.old_string ?? inp.oldString ?? inp.old_str ?? inp.oldText;
+      const n = inp.new_string ?? inp.newString ?? inp.new_str ?? inp.newText;
+      if (typeof n === "string" && typeof (o ?? "") === "string" && (("old_string" in inp) || ("oldString" in inp) || ("old_str" in inp) || ("oldText" in inp)))
+        d = unifiedFromStrings(o ?? "", n);
+      else if (typeof inp.input === "string" && inp.input.includes("*** Begin Patch"))
+        d = unifiedFromApplyPatch(inp.input).map((f) => f.diff).join(`
+`);
+    } else if (typeof inp === "string" && inp.includes("*** Begin Patch"))
+      d = unifiedFromApplyPatch(inp).map((f) => f.diff).join(`
+`);
+  } catch {}
+  if (!d)
+    return;
+  let add = 0, del = 0;
+  for (const l of d.split(`
+`)) {
+    if (l.startsWith("+++") || l.startsWith("---"))
+      continue;
+    if (l[0] === "+")
+      add++;
+    else if (l[0] === "-")
+      del++;
+  }
+  return add || del ? { add, del } : undefined;
+}
+function row(sp, hooks = false) {
   const u = sp.attrs.usage;
   const r = {
     id: sp.id,
@@ -3766,22 +3802,45 @@ function row(sp) {
     dur: spanDuration(sp),
     error: sp.error,
     open: sp.open,
-    kids: sp.children.length
+    kids: hooks ? sp.children.length : sp.children.filter((c) => !isFastHook(c)).length
   };
   if (sp.kind === "llm") {
     r.model = String(sp.attrs.model ?? "");
     r.calls = (sp.attrs.calls ?? []).slice(0, 8);
     r.timing = sp.attrs.timing;
+    const text = (sp.attrs.text ?? []).filter(Boolean).join(" ");
+    const think = (sp.attrs.thinking ?? []).filter((t) => t && !t.startsWith("[")).join(" ");
+    if (text)
+      r.say = oneLine(plain(text), 220);
+    else if (think)
+      r.say = oneLine(plain(think), 220), r.sayIsThinking = true;
     if (u) {
       r.tokIn = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
       r.tokOut = u.output ?? 0;
     }
-  } else if (sp.kind === "tool" || sp.kind === "server")
+  } else if (sp.kind === "tool" || sp.kind === "server") {
     r.tool = sp.attrs.tool;
-  else if (sp.kind === "turn" || sp.kind === "agent" || sp.kind === "session") {
+    r.llm = sp.attrs.llm;
+    r.cat = toolCategory(sp.attrs.tool ?? "");
+    const i = sp.name.indexOf(" · ");
+    r.label = i >= 0 ? sp.name.slice(i + 3) : "";
+    const ec = sp.attrs.resultMeta?.exitCode;
+    if (typeof ec === "number")
+      r.exit = ec;
+    if (r.cat === "edit" || /patch/i.test(r.tool ?? ""))
+      r.diff = diffSize(sp);
+  } else if (sp.kind === "turn" || sp.kind === "agent" || sp.kind === "session") {
     const g = aggregate(sp);
     r.tokIn = g.tokens.input + g.tokens.cacheRead + g.tokens.cacheWrite;
     r.tokOut = g.tokens.output;
+    r.steps = g.llm;
+    r.tools = g.tool;
+    r.errors = g.errors;
+    if (sp.kind === "turn") {
+      r.index = sp.attrs.index;
+      r.prompt = promptLabel(sp.attrs.prompt ?? "", 400);
+    } else if (sp.kind === "agent")
+      r.prompt = oneLine(String(sp.attrs.prompt ?? ""), 400);
   }
   return r;
 }
@@ -3821,6 +3880,7 @@ function openTrace(input) {
       byTool: [...g.byTool].sort((a, b) => b[1].total - a[1].total).slice(0, 25).map(([name, t]) => ({ name, n: t.n, err: t.err, total: t.total, max: t.max, p50: [...t.durs].sort((a, b) => a - b)[Math.floor(t.durs.length / 2)] ?? 0 }))
     },
     maxTurn,
+    turns: turns.map((t) => ({ id: t.id, index: t.attrs.index, label: promptLabel(t.attrs.prompt ?? "", 120), start: t.subtreeStart(), dur: spanDuration(t), errors: aggregate(t).errors, open: [...t.walk()].some((x) => x.open) })),
     lastWrite: o.h.lastWrite()
   };
 }
@@ -3831,8 +3891,9 @@ function children(input) {
     throw Object.assign(new Error("unknown span"), { code: "not_found" });
   const offset = input.offset ?? 0;
   const limit = Math.min(input.limit ?? 800, 2000);
-  const rows = sp.children.slice(offset, offset + limit).map(row);
-  return { span: sp.id, total: sp.children.length, offset, rows, version: o.version };
+  const list = input.hooks ? sp.children : sp.children.filter((c) => !isFastHook(c));
+  const rows = list.slice(offset, offset + limit).map((c) => row(c, !!input.hooks));
+  return { span: sp.id, total: list.length, offset, rows, version: o.version };
 }
 function wire(cards, o, sp) {
   let n = 0;
@@ -3878,7 +3939,22 @@ function detail(input) {
     throw Object.assign(new Error("unknown span"), { code: "not_found" });
   const cards = input.tab === "json" ? [{ title: "Observation", blocks: [{ k: "code", text: observationJson(sp, null, !!input.full), lang: "json" }] }] : wire(observationCards(sp, null, !!input.full), o, sp);
   const turn = sp.turn();
+  let breakdown = null;
+  if (sp.kind === "turn" || sp.kind === "agent" || sp.kind === "session") {
+    const g = aggregate(sp);
+    breakdown = {
+      wall: spanDuration(sp),
+      llmTime: g.llmTime,
+      toolTime: g.toolTime,
+      llm: g.llm,
+      tool: g.tool,
+      tokens: g.tokens,
+      models: [...g.models].map(([model, n]) => ({ model, n })),
+      byTool: [...g.byTool].sort((a, b) => b[1].total - a[1].total).slice(0, 12).map(([name, t]) => ({ name, n: t.n, err: t.err, total: t.total, max: t.max }))
+    };
+  }
   return {
+    breakdown,
     node: row(sp),
     turnIndex: turn?.attrs.index ?? null,
     offset: turn && sp !== turn && sp.start != null && turn.start != null ? sp.start - turn.start : null,
@@ -3894,7 +3970,10 @@ function reveal(input) {
   const chain = [];
   for (let a = sp.parent;a; a = a.parent)
     chain.unshift(a);
-  const kids = chain.map((a) => ({ span: a.id, total: a.children.length, rows: a.children.slice(0, 800).map(row) }));
+  const kids = chain.map((a) => {
+    const list = input.hooks ? a.children : a.children.filter((c) => !isFastHook(c));
+    return { span: a.id, total: list.length, rows: list.slice(0, 800).map((c) => row(c, !!input.hooks)) };
+  });
   return { path: chain.map((a) => a.id), kids, version: o.version };
 }
 function image(input) {
@@ -3944,7 +4023,7 @@ function setState(input) {
   const clean = {
     session: input?.session && typeof input.session.agent === "string" && typeof input.session.id === "string" ? { agent: input.session.agent, id: input.session.id } : null,
     selected: typeof input?.selected === "string" ? input.selected.slice(0, 500) : null,
-    mode: input?.mode === "timeline" ? "timeline" : "tree"
+    follow: !!input?.follow
   };
   mkdirSync(STATE_DIR, { recursive: true });
   writeFileSync(STATE, JSON.stringify(clean));
@@ -3969,6 +4048,11 @@ function activate(orca) {
   orca.panels.handle("trace.poll", guard(poll));
   orca.panels.handle("ui.state.get", guard(getState));
   orca.panels.handle("ui.state.set", guard(setState));
+  orca.panels.handle("follow.candidates", async () => {
+    const r = await orca.host.call("agents.list", {});
+    const known = new Set(listSessions().sessions.map((s) => s.id));
+    return JSON.parse(JSON.stringify((r?.agents ?? []).map((a) => ({ title: a.title, agent: a.agent, state: a.state, sessionId: a.sessionId ?? null, readable: !!a.sessionId && known.has(a.sessionId) }))));
+  });
   orca.panels.handle("runtime.info", guard(() => ({ node: process.version, platform: process.platform })));
 }
 export {
