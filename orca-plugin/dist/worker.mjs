@@ -3281,10 +3281,10 @@ function unifiedFromStrings(oldS, newS, path = "file") {
     while (i < n || j2 < m) {
       if (i < n && j2 < m && a[i] === b[j2])
         lines.push(" " + a[i]), i++, j2++;
-      else if (j2 < m && (i >= n || dp[i][j2 + 1] >= dp[i + 1][j2]))
-        lines.push("+" + b[j2]), j2++;
-      else
+      else if (i < n && (j2 >= m || dp[i + 1][j2] >= dp[i][j2 + 1]))
         lines.push("-" + a[i]), i++;
+      else
+        lines.push("+" + b[j2]), j2++;
     }
   }
   const oldN = lines.filter((l) => l[0] !== "+").length;

@@ -10,11 +10,12 @@
     "start": "bun src/cli.tsx",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "build:orca": "bun build src/orca/worker.ts --target node --format esm --outfile orca-plugin/dist/worker.mjs && bun build src/orca/panel/app.ts --target browser --format esm --minify --outfile orca-plugin/panel/app.js"
+    "build:orca": "bun build src/orca/worker.ts --target node --format esm --outfile orca-plugin/dist/worker.mjs && rm -rf orca-plugin/panel/chunks orca-plugin/panel/app.js && bun build src/orca/panel/app.ts --target browser --format esm --minify --splitting --outdir orca-plugin/panel --chunk-naming 'chunks/[name]-[hash].[ext]' --entry-naming '[name].[ext]'"
   },
   "dependencies": {
     "@opentui/core": "0.9.9",
     "@opentui/react": "0.9.9",
+    "@pierre/diffs": "1.7.2",
     "lowlight": "3.3.0",
     "react": "^19.3.1"
   },

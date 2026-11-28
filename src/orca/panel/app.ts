@@ -5,6 +5,7 @@
  */
 import hljs from "highlight.js/lib/common"
 import { pickFollow } from "./follow"
+import { pierreDiff, releaseDiffs } from "./pierre"
 
 declare const orca: {
   plugin: { request(name: string, input?: unknown, opts?: { timeoutMs?: number }): Promise<any> }
@@ -231,7 +232,10 @@ async function loadDetail() {
   try {
     const d = await req("trace.detail", { ...S.session, span: S.selected, tab: S.tab, full: S.full })
     if (S.detailKey !== key) return
+    // live sessions refetch on every write: keep the drawn detail (diffs, scroll) when this step didn't change
+    const same = S.detail && !S.detail.error && JSON.stringify(S.detail) === JSON.stringify(d)
     S.detail = d
+    if (same) return
   } catch (e: any) {
     if (S.detailKey === key) S.detail = { error: `Couldn't load this step: ${e.message ?? e}` }
   }
@@ -653,7 +657,21 @@ function codeBlock(b: any): El {
   return h("pre", { class: `code ${b.wrap ? "wrap" : ""} ${b.tone === "error" ? "bad" : ""}` }, gutter, b.tone === "error" ? h("code", {}, b.text) : codeEl(b.text, b.ft ?? b.lang))
 }
 
+/** Diffs render with @pierre/diffs; the plain renderer below is the fallback if a patch won't parse. */
 function diffBlock(b: any): El {
+  const host = h("div", { class: "pierre" })
+  const text = String(b.diff)
+  const named = text.match(/^\+\+\+ (?:b\/)?(.+)$/m)?.[1]?.trim()
+  try {
+    pierreDiff(host, text, { name: named || (b.ft ? `file.${b.ft}` : "file"), numbers: !!b.numbers })
+    return host
+  } catch (e) {
+    console.warn("atrace: @pierre/diffs couldn't render this diff; using the plain view", e)
+    return diffBlockPlain(b)
+  }
+}
+
+function diffBlockPlain(b: any): El {
   const lang = HL[b.ft ?? b.lang ?? ""] ?? b.ft ?? b.lang
   const out = h("div", { class: "diff", role: "table" })
   let o = 0, n = 0
@@ -951,6 +969,7 @@ function renderDetail() {
   const el = byId("detail")
   if (!el) return
   const d = S.detail
+  releaseDiffs()
   if (!S.selected) return put(el, h("p", { class: "hint" }, "Pick a step to see what went in and what came out."))
   if (!d || d.node?.id !== S.selected) return put(el, h("p", { class: "hint" }, "Loading…"))
   if (d.error) return put(el, h("p", { class: "hint bad" }, d.error))

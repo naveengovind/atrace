@@ -169,8 +169,9 @@ export function unifiedFromStrings(oldS: string, newS: string, path = "file"): s
     let i = 0, j = 0
     while (i < n || j < m) {
       if (i < n && j < m && a[i] === b[j]) (lines.push(" " + a[i]), i++, j++)
-      else if (j < m && (i >= n || dp[i]![j + 1]! >= dp[i + 1]![j]!)) (lines.push("+" + b[j]), j++)
-      else (lines.push("-" + a[i]), i++)
+      // removals before additions, as git prints them
+      else if (i < n && (j >= m || dp[i + 1]![j]! >= dp[i]![j + 1]!)) (lines.push("-" + a[i]), i++)
+      else (lines.push("+" + b[j]), j++)
     }
   }
   const oldN = lines.filter((l) => l[0] !== "+").length
