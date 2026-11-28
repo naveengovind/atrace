@@ -111,8 +111,6 @@ thinking), `n`/`N` · `tab` focus detail · `o` full-screen detail · `s` stats 
 
 ```
 bun install
-bun run build                 # this machine's standalone binary → dist/atrace
-bun install --os='*' --cpu='*' && bun run release   # every platform: dist/*.tar.gz, checksums, Formula/atrace.rb
 bun test                      # chunked-tail parsing, DOM surface, every block kind
 bun test/verify-all.ts        # parse every session on this machine, check invariants
 bun test/verify-spec.ts       # every step's spec: deterministic, plain JSON, valid, renders as text
