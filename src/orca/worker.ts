@@ -19,6 +19,7 @@ function setState(input: any) {
     session: input?.session && typeof input.session.agent === "string" && typeof input.session.id === "string" ? { agent: input.session.agent, id: input.session.id } : null,
     selected: typeof input?.selected === "string" ? input.selected.slice(0, 500) : null,
     follow: !!input?.follow,
+    detail: !!input?.detail,
   }
   mkdirSync(STATE_DIR, { recursive: true })
   writeFileSync(STATE, JSON.stringify(clean))

@@ -14,8 +14,18 @@ function plain(md: string): string {
   return md
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/(\*\*|__|`)/g, "")
+    .replace(/\*\*|`/g, "")
     .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "")
+}
+
+/** Codex code-mode scripts whose nested calls weren't recorded: name the tools the script calls, and a lone command. */
+function scriptLabel(src: string): string {
+  const names = [...src.matchAll(/\btools\.(\w+)\s*\(/g)].map((m) => m[1]!)
+  const cmds = [...src.matchAll(/\bcmd\s*:\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]!.replace(/\\(.)/g, (_, c: string) => (c === "n" || c === "t" ? " " : c)))
+  if (names.length === 1 && cmds.length === 1) return `${names[0]} ${cmds[0]}`
+  const counts = new Map<string, number>()
+  for (const n of names) counts.set(n, (counts.get(n) ?? 0) + 1)
+  return [...counts].map(([k, c]) => (c > 1 ? `${k} ×${c}` : k)).join(", ")
 }
 
 export const MAX_ANSWER = 900_000 // stay under Orca's 1 MiB answer cap
@@ -50,6 +60,7 @@ export interface NodeRow {
   timing?: string
   /** model call: first words it said (or thought) */
   say?: string
+  subagent?: boolean
   sayIsThinking?: boolean
   /** tool call: the model call that requested it, category, short label, exit code, diff size */
   llm?: string
@@ -127,6 +138,22 @@ function get(agent: AgentId, id: string): Open {
 }
 
 const isFastHook = (c: Span) => c.kind === "hook" && !c.error && (c.duration ?? 0) < 0.25
+const visible = (list: Span[], hooks: boolean) => (hooks ? list : list.filter((c) => !isFastHook(c)))
+
+/** A tool whose only child is the subagent it started: the tree shows the subagent's steps right under the tool. */
+function soleAgent(sp: Span, hooks: boolean): Span | null {
+  if (sp.kind !== "tool") return null
+  const list = visible(sp.children, hooks)
+  return list.length === 1 && list[0]!.kind === "agent" ? list[0]! : null
+}
+/** The rows shown under a span in the tree. */
+function kidsOf(sp: Span, hooks: boolean): Span[] {
+  return visible((soleAgent(sp, hooks) ?? sp).children, hooks)
+}
+/** Tree rows stand for spans; a subagent folded into its tool is shown by that tool's row. */
+function shownAs(sp: Span, hooks: boolean): Span {
+  return sp.kind === "agent" && sp.parent && soleAgent(sp.parent, hooks) === sp ? sp.parent : sp
+}
 
 function diffSize(sp: Span): { add: number; del: number } | undefined {
   let d: string | null = null
@@ -157,7 +184,7 @@ function row(sp: Span, hooks = false): NodeRow {
     start: sp.kind === "turn" || sp.kind === "agent" || sp.kind === "session" ? sp.subtreeStart() : sp.start,
     end: sp.kind === "turn" || sp.kind === "agent" || sp.kind === "session" ? sp.subtreeEnd() : sp.end,
     dur: spanDuration(sp), error: sp.error, open: sp.open,
-    kids: hooks ? sp.children.length : sp.children.filter((c) => !isFastHook(c)).length,
+    kids: kidsOf(sp, hooks).length,
   }
   if (sp.kind === "llm") {
     r.model = String(sp.attrs.model ?? "")
@@ -165,8 +192,9 @@ function row(sp: Span, hooks = false): NodeRow {
     r.timing = sp.attrs.timing
     const text = (sp.attrs.text ?? []).filter(Boolean).join(" ")
     const think = (sp.attrs.thinking ?? []).filter((t: string) => t && !t.startsWith("[")).join(" ")
-    if (text) r.say = oneLine(plain(text), 220)
-    else if (think) (r.say = oneLine(plain(think), 220)), (r.sayIsThinking = true)
+    const say = oneLine(plain(text), 220), thought = oneLine(plain(think), 220)
+    if (say) r.say = say
+    else if (thought) (r.say = thought), (r.sayIsThinking = true)
     if (u) {
       r.tokIn = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0)
       r.tokOut = u.output ?? 0
@@ -177,6 +205,22 @@ function row(sp: Span, hooks = false): NodeRow {
     r.cat = toolCategory(sp.attrs.tool ?? "")
     const i = sp.name.indexOf(" · ")
     r.label = i >= 0 ? sp.name.slice(i + 3) : ""
+    // code-mode wrappers (Codex exec) run nested tools: name those instead of the raw script
+    const nested = sp.children.filter((c) => c.kind === "tool")
+    if (nested.length === 1) {
+      const n = nested[0]!, j = n.name.indexOf(" · ")
+      r.label = `${n.attrs.tool ?? "tool"}${j >= 0 ? " " + n.name.slice(j + 3) : ""}`
+    } else if (nested.length > 1) {
+      const counts = new Map<string, number>()
+      for (const n of nested) counts.set(String(n.attrs.tool ?? "tool"), (counts.get(String(n.attrs.tool ?? "tool")) ?? 0) + 1)
+      r.label = [...counts].map(([k, c]) => (c > 1 ? `${k} ×${c}` : k)).join(", ")
+    }
+    else if (/\btools\.\w+\s*\(/.test(r.label)) {
+      const src = typeof sp.attrs.input === "string" ? sp.attrs.input : typeof sp.attrs.input?.input === "string" ? sp.attrs.input.input : r.label
+      r.label = oneLine(scriptLabel(src), 200) || r.label
+    }
+    const ag = soleAgent(sp, hooks)
+    if (ag) r.subagent = true
     const ec = sp.attrs.resultMeta?.exitCode
     if (typeof ec === "number") r.exit = ec
     if (r.cat === "edit" || /patch/i.test(r.tool ?? "")) r.diff = diffSize(sp)
@@ -241,7 +285,7 @@ export function children(input: { agent: AgentId; id: string; span: string; offs
   if (!sp) throw Object.assign(new Error("unknown span"), { code: "not_found" })
   const offset = input.offset ?? 0
   const limit = Math.min(input.limit ?? 800, 2000)
-  const list = input.hooks ? sp.children : sp.children.filter((c) => !isFastHook(c))
+  const list = kidsOf(sp, !!input.hooks)
   const rows = list.slice(offset, offset + limit).map((c) => row(c, !!input.hooks))
   return { span: sp.id, total: list.length, offset, rows, version: o.version }
 }
@@ -310,15 +354,17 @@ export function detail(input: { agent: AgentId; id: string; span: string; full?:
 /** Everything needed to show one span: its ancestor chain and each ancestor's children, in one answer. */
 export function reveal(input: { agent: AgentId; id: string; span: string; hooks?: boolean }) {
   const o = get(input.agent, input.id)
-  const sp = o.byId.get(input.span)
-  if (!sp) return { path: [], kids: [] }
+  const hooks = !!input.hooks
+  const found = o.byId.get(input.span)
+  if (!found) return { path: [], kids: [], select: null }
+  const sp = shownAs(found, hooks)
   const chain: Span[] = []
-  for (let a = sp.parent; a; a = a.parent) chain.unshift(a)
+  for (let a = sp.parent; a; a = a.parent) if (shownAs(a, hooks) === a) chain.unshift(a)
   const kids = chain.map((a) => {
-    const list = input.hooks ? a.children : a.children.filter((c) => !isFastHook(c))
-    return { span: a.id, total: list.length, rows: list.slice(0, 800).map((c) => row(c, !!input.hooks)) }
+    const list = kidsOf(a, hooks)
+    return { span: a.id, total: list.length, rows: list.slice(0, 800).map((c) => row(c, hooks)) }
   })
-  return { path: chain.map((a) => a.id), kids, version: o.version }
+  return { path: chain.map((a) => a.id), kids, select: sp.id, version: o.version }
 }
 
 export function image(input: { agent: AgentId; id: string; key: string; offset?: number }) {

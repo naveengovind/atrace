@@ -65,7 +65,17 @@ export class TraceBuilder {
   }
 
   nextId(prefix: string) {
-    return `${prefix}:${++this.seq}`
+    // scoped to this builder: Claude builds each subagent with its own builder, and their counters overlap
+    return `${this.root.id}:${prefix}:${++this.seq}`
+  }
+
+  /** Source ids are not always unique (Cursor reuses a turn id); spans the builder never looks up again get a suffix. */
+  private used = new Set<string>()
+  private uniq(id: string): string {
+    let out = id
+    for (let k = 2; this.used.has(out); k++) out = `${id}#${k}`
+    this.used.add(out)
+    return out
   }
 
   touch(ts: number | null | undefined) {
@@ -103,7 +113,7 @@ export class TraceBuilder {
 
   private newTurn(ts: number | null, text: string, o: PromptOpts): Span {
     const n = ++this.turnCount
-    const t = new Span(o.id ?? `turn:${n}`, "turn", "", ts, ts)
+    const t = new Span(this.uniq(o.id ?? `turn:${n}`), "turn", "", ts, ts)
     t.attrs = { index: n, prompt: clip(text), origin: o.origin ?? null, meta: !!o.meta }
     if (o.images?.length) t.attrs.images = o.images
     labelTurn(t)
@@ -257,7 +267,7 @@ export class TraceBuilder {
   hook(ts: number | null, name: string, durationMs: number, o: { toolId?: string; error?: boolean; attrs?: any; id?: string } = {}) {
     if (ts == null) return
     this.touch(ts)
-    const sp = new Span(o.id ?? this.nextId("hook"), "hook", `hook · ${name}`, ts - durationMs / 1000, ts)
+    const sp = new Span(this.uniq(o.id ?? this.nextId("hook")), "hook", `hook · ${name}`, ts - durationMs / 1000, ts)
     sp.attrs = o.attrs ?? {}
     sp.error = !!o.error
     const parent = (o.toolId && this.tools.get(o.toolId)) || this.openContainer(ts)
@@ -266,7 +276,7 @@ export class TraceBuilder {
 
   note(ts: number | null, label: string, text: string, o: { error?: boolean; id?: string; root?: boolean; images?: ImageRef[] } = {}) {
     this.touch(ts)
-    const sp = new Span(o.id ?? this.nextId("ev"), "event", `${label} · ${promptLabel(text, 70)}`, ts, ts)
+    const sp = new Span(this.uniq(o.id ?? this.nextId("ev")), "event", `${label} · ${promptLabel(text, 70)}`, ts, ts)
     sp.attrs = { text: clip(text) }
     if (o.images?.length) sp.attrs.images = o.images
     sp.error = !!o.error

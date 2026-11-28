@@ -381,7 +381,15 @@ class TraceBuilder {
       this.cur = this.root;
   }
   nextId(prefix) {
-    return `${prefix}:${++this.seq}`;
+    return `${this.root.id}:${prefix}:${++this.seq}`;
+  }
+  used = new Set;
+  uniq(id) {
+    let out = id;
+    for (let k = 2;this.used.has(out); k++)
+      out = `${id}#${k}`;
+    this.used.add(out);
+    return out;
   }
   touch(ts) {
     if (ts == null)
@@ -420,7 +428,7 @@ class TraceBuilder {
   }
   newTurn(ts, text, o) {
     const n = ++this.turnCount;
-    const t = new Span(o.id ?? `turn:${n}`, "turn", "", ts, ts);
+    const t = new Span(this.uniq(o.id ?? `turn:${n}`), "turn", "", ts, ts);
     t.attrs = { index: n, prompt: clip(text), origin: o.origin ?? null, meta: !!o.meta };
     if (o.images?.length)
       t.attrs.images = o.images;
@@ -595,7 +603,7 @@ class TraceBuilder {
     if (ts == null)
       return;
     this.touch(ts);
-    const sp = new Span(o.id ?? this.nextId("hook"), "hook", `hook · ${name}`, ts - durationMs / 1000, ts);
+    const sp = new Span(this.uniq(o.id ?? this.nextId("hook")), "hook", `hook · ${name}`, ts - durationMs / 1000, ts);
     sp.attrs = o.attrs ?? {};
     sp.error = !!o.error;
     const parent = o.toolId && this.tools.get(o.toolId) || this.openContainer(ts);
@@ -603,7 +611,7 @@ class TraceBuilder {
   }
   note(ts, label, text, o = {}) {
     this.touch(ts);
-    const sp = new Span(o.id ?? this.nextId("ev"), "event", `${label} · ${promptLabel(text, 70)}`, ts, ts);
+    const sp = new Span(this.uniq(o.id ?? this.nextId("ev")), "event", `${label} · ${promptLabel(text, 70)}`, ts, ts);
     sp.attrs = { text: clip(text) };
     if (o.images?.length)
       sp.attrs.images = o.images;
@@ -3709,7 +3717,17 @@ function observationJson(sp, now, full) {
 
 // src/orca/service.ts
 function plain(md) {
-  return md.replace(/```[\s\S]*?```/g, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/(\*\*|__|`)/g, "").replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "");
+  return md.replace(/```[\s\S]*?```/g, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*\*|`/g, "").replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "");
+}
+function scriptLabel(src) {
+  const names = [...src.matchAll(/\btools\.(\w+)\s*\(/g)].map((m) => m[1]);
+  const cmds = [...src.matchAll(/\bcmd\s*:\s*"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/\\(.)/g, (_, c) => c === "n" || c === "t" ? " " : c));
+  if (names.length === 1 && cmds.length === 1)
+    return `${names[0]} ${cmds[0]}`;
+  const counts = new Map;
+  for (const n of names)
+    counts.set(n, (counts.get(n) ?? 0) + 1);
+  return [...counts].map(([k, c]) => c > 1 ? `${k} ×${c}` : k).join(", ");
 }
 var MAX_ANSWER = 900000;
 var IMAGE_CHUNK = 700000;
@@ -3759,6 +3777,19 @@ function get(agent, id) {
   return o;
 }
 var isFastHook = (c) => c.kind === "hook" && !c.error && (c.duration ?? 0) < 0.25;
+var visible = (list, hooks) => hooks ? list : list.filter((c) => !isFastHook(c));
+function soleAgent(sp, hooks) {
+  if (sp.kind !== "tool")
+    return null;
+  const list = visible(sp.children, hooks);
+  return list.length === 1 && list[0].kind === "agent" ? list[0] : null;
+}
+function kidsOf(sp, hooks) {
+  return visible((soleAgent(sp, hooks) ?? sp).children, hooks);
+}
+function shownAs(sp, hooks) {
+  return sp.kind === "agent" && sp.parent && soleAgent(sp.parent, hooks) === sp ? sp.parent : sp;
+}
 function diffSize(sp) {
   let d = null;
   const inp = typeof sp.attrs.input === "string" ? sp.attrs.input : sp.attrs.input;
@@ -3802,7 +3833,7 @@ function row(sp, hooks = false) {
     dur: spanDuration(sp),
     error: sp.error,
     open: sp.open,
-    kids: hooks ? sp.children.length : sp.children.filter((c) => !isFastHook(c)).length
+    kids: kidsOf(sp, hooks).length
   };
   if (sp.kind === "llm") {
     r.model = String(sp.attrs.model ?? "");
@@ -3810,10 +3841,11 @@ function row(sp, hooks = false) {
     r.timing = sp.attrs.timing;
     const text = (sp.attrs.text ?? []).filter(Boolean).join(" ");
     const think = (sp.attrs.thinking ?? []).filter((t) => t && !t.startsWith("[")).join(" ");
-    if (text)
-      r.say = oneLine(plain(text), 220);
-    else if (think)
-      r.say = oneLine(plain(think), 220), r.sayIsThinking = true;
+    const say = oneLine(plain(text), 220), thought = oneLine(plain(think), 220);
+    if (say)
+      r.say = say;
+    else if (thought)
+      r.say = thought, r.sayIsThinking = true;
     if (u) {
       r.tokIn = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
       r.tokOut = u.output ?? 0;
@@ -3824,6 +3856,22 @@ function row(sp, hooks = false) {
     r.cat = toolCategory(sp.attrs.tool ?? "");
     const i = sp.name.indexOf(" · ");
     r.label = i >= 0 ? sp.name.slice(i + 3) : "";
+    const nested = sp.children.filter((c) => c.kind === "tool");
+    if (nested.length === 1) {
+      const n = nested[0], j2 = n.name.indexOf(" · ");
+      r.label = `${n.attrs.tool ?? "tool"}${j2 >= 0 ? " " + n.name.slice(j2 + 3) : ""}`;
+    } else if (nested.length > 1) {
+      const counts = new Map;
+      for (const n of nested)
+        counts.set(String(n.attrs.tool ?? "tool"), (counts.get(String(n.attrs.tool ?? "tool")) ?? 0) + 1);
+      r.label = [...counts].map(([k, c]) => c > 1 ? `${k} ×${c}` : k).join(", ");
+    } else if (/\btools\.\w+\s*\(/.test(r.label)) {
+      const src = typeof sp.attrs.input === "string" ? sp.attrs.input : typeof sp.attrs.input?.input === "string" ? sp.attrs.input.input : r.label;
+      r.label = oneLine(scriptLabel(src), 200) || r.label;
+    }
+    const ag = soleAgent(sp, hooks);
+    if (ag)
+      r.subagent = true;
     const ec = sp.attrs.resultMeta?.exitCode;
     if (typeof ec === "number")
       r.exit = ec;
@@ -3891,7 +3939,7 @@ function children(input) {
     throw Object.assign(new Error("unknown span"), { code: "not_found" });
   const offset = input.offset ?? 0;
   const limit = Math.min(input.limit ?? 800, 2000);
-  const list = input.hooks ? sp.children : sp.children.filter((c) => !isFastHook(c));
+  const list = kidsOf(sp, !!input.hooks);
   const rows = list.slice(offset, offset + limit).map((c) => row(c, !!input.hooks));
   return { span: sp.id, total: list.length, offset, rows, version: o.version };
 }
@@ -3964,17 +4012,20 @@ function detail(input) {
 }
 function reveal(input) {
   const o = get(input.agent, input.id);
-  const sp = o.byId.get(input.span);
-  if (!sp)
-    return { path: [], kids: [] };
+  const hooks = !!input.hooks;
+  const found = o.byId.get(input.span);
+  if (!found)
+    return { path: [], kids: [], select: null };
+  const sp = shownAs(found, hooks);
   const chain = [];
   for (let a = sp.parent;a; a = a.parent)
-    chain.unshift(a);
+    if (shownAs(a, hooks) === a)
+      chain.unshift(a);
   const kids = chain.map((a) => {
-    const list = input.hooks ? a.children : a.children.filter((c) => !isFastHook(c));
-    return { span: a.id, total: list.length, rows: list.slice(0, 800).map((c) => row(c, !!input.hooks)) };
+    const list = kidsOf(a, hooks);
+    return { span: a.id, total: list.length, rows: list.slice(0, 800).map((c) => row(c, hooks)) };
   });
-  return { path: chain.map((a) => a.id), kids, version: o.version };
+  return { path: chain.map((a) => a.id), kids, select: sp.id, version: o.version };
 }
 function image(input) {
   const o = get(input.agent, input.id);
@@ -4023,7 +4074,8 @@ function setState(input) {
   const clean = {
     session: input?.session && typeof input.session.agent === "string" && typeof input.session.id === "string" ? { agent: input.session.agent, id: input.session.id } : null,
     selected: typeof input?.selected === "string" ? input.selected.slice(0, 500) : null,
-    follow: !!input?.follow
+    follow: !!input?.follow,
+    detail: !!input?.detail
   };
   mkdirSync(STATE_DIR, { recursive: true });
   writeFileSync(STATE, JSON.stringify(clean));

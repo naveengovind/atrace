@@ -4,6 +4,7 @@
  * Transcript text is only ever inserted as text, or through highlight.js (which escapes it).
  */
 import hljs from "highlight.js/lib/common"
+import { pickFollow } from "./follow"
 
 declare const orca: {
   plugin: { request(name: string, input?: unknown, opts?: { timeoutMs?: number }): Promise<any> }
@@ -103,7 +104,7 @@ async function req(name: string, input?: unknown, timeoutMs = 60000): Promise<an
 interface Row {
   id: string; kind: string; name: string; start: number | null; end: number | null; dur: number | null
   error: boolean; open: boolean; kids: number; model?: string; tool?: string; calls?: string[]; tokIn?: number; tokOut?: number
-  timing?: string; say?: string; sayIsThinking?: boolean; llm?: string; cat?: string; label?: string; exit?: number
+  timing?: string; say?: string; sayIsThinking?: boolean; subagent?: boolean; llm?: string; cat?: string; label?: string; exit?: number
   diff?: { add: number; del: number }; index?: number; prompt?: string; steps?: number; tools?: number; errors?: number
 }
 
@@ -139,7 +140,7 @@ const S = {
 let saveTimer: any
 function saveState() {
   clearTimeout(saveTimer)
-  saveTimer = setTimeout(() => void req("ui.state.set", { session: S.view === "run" ? S.session : null, selected: S.selected, follow: S.follow }).catch(() => {}), 400)
+  saveTimer = setTimeout(() => void req("ui.state.set", { session: S.view === "run" ? S.session : null, selected: S.selected, follow: S.follow, detail: S.showDetailNarrow }).catch(() => {}), 400)
 }
 
 // ---------------------------------------------------------------- data
@@ -205,13 +206,21 @@ async function openSession(agent: string, id: string, restore?: string | null) {
   saveState()
 }
 
-async function reveal(id: string) {
-  if (!S.session) return
+/** Load and expand the rows down to a span; returns the id of the row that shows it. */
+async function reveal(id: string): Promise<string> {
+  if (!S.session) return id
   const r = await req("trace.reveal", { ...S.session, span: id, hooks: S.showHooks })
-  if (!r.path?.length) return
+  if (!r.path?.length) return id
   for (const k of r.kids) S.kids.set(k.span, { rows: k.rows, total: k.total })
   for (const p of r.path) S.expanded.add(p)
-  S.selected = id
+  const sel: string = r.select ?? id
+  // reveal sends each level's first page; page on when the step lies further down a long turn
+  for (let i = 0; i < r.path.length; i++) {
+    const span = r.path[i], want = r.path[i + 1] ?? sel
+    for (let k = S.kids.get(span); k && !k.rows.some((x) => x.id === want) && k.rows.length < k.total; k = S.kids.get(span)) await fetchKids(span, k.rows.length)
+  }
+  S.selected = sel
+  return sel
 }
 
 async function loadDetail() {
@@ -240,7 +249,7 @@ async function toggle(id: string, kids: number) {
 }
 
 async function select(id: string) {
-  if (!flatRows().some((f) => f.row.id === id)) await reveal(id)
+  if (!flatRows().some((f) => f.row.id === id)) id = await reveal(id)
   S.selected = id
   S.full = false
   S.showDetailNarrow = true
@@ -273,22 +282,27 @@ async function pollLive() {
 setInterval(pollLive, 1500)
 
 // ---------------------------------------------------------------- follow the focused workspace's agent
+/** Show why Follow isn't showing a run; redraws only when the message changes (a list redraw resets the search box). */
+function followNote(text: string) {
+  if (S.followNote === text) return
+  S.followNote = text
+  if (S.view === "list") renderList()
+  else renderHeader()
+}
+
 async function followTick() {
   if (!S.follow) return
   let agents: any[] = []
   try {
     agents = (await orca.host.call("agents.list", {}))?.agents ?? []
   } catch (e: any) {
-    S.followNote = e?.code === "capability_denied" || e?.code === "not_permitted" ? "Orca hasn't granted this plugin access to agents." : `Couldn't read agents: ${e?.message ?? e}`
-    renderHeader()
+    followNote(e?.code === "capability_denied" || e?.code === "not_permitted" ? "Orca hasn't granted this plugin access to agents." : `Couldn't read agents: ${e?.message ?? e}`)
     return
   }
   S.wsAgents = agents.filter((a) => a.sessionId)
-  const rank = (a: any) => (a.state === "working" ? 2e15 : 0) + (a.stateStartedAt ?? 0)
-  const pick = (S.pinned && S.wsAgents.find((a) => a.sessionId === S.pinned)) || [...S.wsAgents].sort((a, b) => rank(b) - rank(a))[0]
+  const pick = pickFollow(S.wsAgents, S.pinned)
   if (!pick) {
-    S.followNote = agents.length ? "The agents in this workspace haven't reported a session yet." : "No agents are running in the focused workspace."
-    renderHeader()
+    followNote(agents.length ? "The agents in this workspace haven't reported a session yet." : "No agents are running in the focused workspace. Start one there and this panel will switch to it.")
     return
   }
   let ref = S.sessions.find((s) => s.id === pick.sessionId)
@@ -297,8 +311,7 @@ async function followTick() {
     ref = S.sessions.find((s) => s.id === pick.sessionId)
   }
   if (!ref) {
-    S.followNote = `${pick.title ?? pick.agent ?? "This agent"} hasn't written a transcript atrace can read yet.`
-    renderHeader()
+    followNote(`${pick.title ?? pick.agent ?? "This agent"} hasn't written a transcript atrace can read yet.`)
     return
   }
   S.followNote = ""
@@ -317,12 +330,14 @@ function setupFollow() {
 }
 
 // ---------------------------------------------------------------- tree flattening
-interface Flat { row: Row; depth: number; axis: [number, number] | null; grouped: boolean; more?: { span: string; offset: number } }
+/** x: extra indent (px) inherited from grouped ancestors, so a grouped row's children sit under it */
+interface Flat { row: Row; depth: number; x: number; axis: [number, number] | null; grouped: boolean; more?: { span: string; offset: number } }
 
+const GROUP_INDENT = 20 // matches .step.grouped in index.html
 function flatRows(): Flat[] {
   if (!S.trace) return []
   const out: Flat[] = []
-  const rec = (span: string, depth: number, axis: [number, number] | null) => {
+  const rec = (span: string, depth: number, x: number, axis: [number, number] | null) => {
     const k = S.kids.get(span)
     if (!k) return
     let lastLlm: string | null = null
@@ -331,12 +346,12 @@ function flatRows(): Flat[] {
       if (r.kind === "turn" || r.kind === "agent") ax = r.start != null && r.end != null ? [r.start, Math.max(r.end, r.start + 0.001)] : null
       const grouped = (r.kind === "tool" || r.kind === "server") && !!r.llm && r.llm === lastLlm
       if (r.kind === "llm") lastLlm = r.id
-      out.push({ row: r, depth, axis: r.kind === "turn" ? null : ax, grouped })
-      if (S.expanded.has(r.id)) rec(r.id, depth + 1, ax)
+      out.push({ row: r, depth, x, axis: r.kind === "turn" ? null : ax, grouped })
+      if (S.expanded.has(r.id)) rec(r.id, depth + 1, grouped ? x + GROUP_INDENT : x, ax)
     }
-    if (k.rows.length < k.total) out.push({ row: { id: `${span}:more`, kind: "more", name: "", start: null, end: null, dur: null, error: false, open: false, kids: 0 }, depth, axis: null, grouped: false, more: { span, offset: k.rows.length } })
+    if (k.rows.length < k.total) out.push({ row: { id: `${span}:more`, kind: "more", name: "", start: null, end: null, dur: null, error: false, open: false, kids: 0 }, depth, x, axis: null, grouped: false, more: { span, offset: k.rows.length } })
   }
-  rec(S.trace.root.id, 0, null)
+  rec(S.trace.root.id, 0, 0, null)
   return out
 }
 
@@ -381,6 +396,7 @@ function renderList() {
       ...S.agents.filter((a) => counts.get(a.id)).map((a) =>
         h("button", { class: `filter ${S.agentFilter === a.id ? "on" : ""}`, onclick: () => { S.agentFilter = a.id; renderList() } },
           h("span", { class: "swatch", style: { "--c": a.color } }), a.label, h("span", { class: "count" }, String(counts.get(a.id)))))),
+    S.follow && S.followNote ? h("p", { class: "hint follow-note" }, S.followNote) : null,
     S.loading ? h("p", { class: "hint" }, S.loading) : null,
     S.error ? h("p", { class: "hint bad" }, S.error) : null,
     h("div", { class: "sessions", id: "session-rows" }))
@@ -535,7 +551,7 @@ function statusMark(r: Row): El | null {
 
 function rowEl(f: Flat): El {
   const r = f.row
-  const pad = { "--d": String(f.depth) }
+  const pad = { "--d": String(f.depth), "--x": `${f.x}px` }
   const sel = S.selected === r.id
   const common = { "data-id": r.id, role: "treeitem", "aria-selected": sel ? "true" : "false" }
   const caret = r.kids
@@ -562,7 +578,7 @@ function rowEl(f: Flat): El {
     body = h("span", { class: `say ${r.sayIsThinking ? "thinking" : ""} ${r.say ? "" : "quiet"}` }, r.say ?? `Model call${r.model ? ` (${r.model.split("/").pop()})` : ""}`)
   } else if (r.kind === "tool" || r.kind === "server") {
     lead = icon(r.cat ?? "other", `k-${r.cat ?? "other"}`)
-    body = h("span", { class: "act" }, h("b", {}, r.tool ?? "tool"), r.label ? h("span", { class: "act-label" }, r.label) : null,
+    body = h("span", { class: "act" }, h("b", {}, r.tool ?? "tool"), r.subagent ? h("span", { class: "sub-tag" }, "subagent") : null, r.label ? h("span", { class: "act-label" }, r.label) : null,
       r.diff ? h("span", { class: "diffstat" }, h("span", { class: "add" }, `+${r.diff.add}`), h("span", { class: "del" }, `−${r.diff.del}`)) : null)
   } else if (r.kind === "agent") {
     lead = icon("agent", "k-agent")
@@ -661,7 +677,7 @@ function md(src: string): El {
     for (const m of s.matchAll(/(`[^`\n]+`|\*\*[^*\n]+\*\*|(?<![*\w])\*[^*\n]+\*(?!\w))/g)) {
       if (m.index! > last) out.push(document.createTextNode(s.slice(last, m.index)))
       const t = m[0]
-      out.push(t.startsWith("`") ? h("code", { class: "icode" }, t.slice(1, -1)) : t.startsWith("**") ? h("strong", {}, t.slice(2, -2)) : h("em", {}, t.slice(1, -1)))
+      out.push(t.startsWith("`") ? h("code", { class: "icode" }, t.slice(1, -1)) : t.startsWith("**") ? h("strong", {}, ...inline(t.slice(2, -2))) : h("em", {}, ...inline(t.slice(1, -1))))
       last = m.index! + t.length
     }
     if (last < s.length) out.push(document.createTextNode(s.slice(last)))
@@ -794,7 +810,7 @@ function detailSections(d: any): El[] {
     const output = cards.find((c) => c.title === "Output")
     const meta = cards.find((c) => c.title === "Metadata")
     for (const g of groups(output?.blocks ?? [])) {
-      const kids = g.blocks.map(block)
+      const kids = g.role === "reasoning" ? g.blocks.map((b: any) => (b.k === "text" ? h("div", { class: "reasoning" }, md(String(b.text ?? ""))) : block(b))) : g.blocks.map(block)
       if (g.role === "reasoning") {
         const len = g.blocks.reduce((a, b) => a + String(b.text ?? "").length, 0)
         out.push(section("Reasoning", kids, { collapsible: true, open: len < 700 }))
@@ -872,7 +888,7 @@ function detailHead(d: any): El {
   if (n.error) facts.push(["Status", "failed", "bad"])
   const [title, sub] = detailTitle(n)
   return h("div", { class: "d-head" },
-    h("button", { class: "icon-btn d-back", "aria-label": "Back to the run", onclick: () => { S.showDetailNarrow = false; renderRun() } }, icon("back")),
+    h("button", { class: "icon-btn d-back", "aria-label": "Back to the run", onclick: () => { S.showDetailNarrow = false; renderRun(); saveState() } }, icon("back")),
     h("div", { class: "d-titles" }, h("h2", {}, title), sub ? h("p", { class: "d-sub" }, sub) : null),
     h("div", { class: "seg-ctl", role: "tablist" },
       h("button", { role: "tab", "aria-selected": S.tab === "preview" ? "true" : "false", onclick: () => setTab("preview") }, "Readable"),
@@ -930,6 +946,7 @@ document.addEventListener("keydown", (e) => {
       S.view = "list"
       render()
     }
+    saveState()
   } else return
   e.preventDefault()
 })
@@ -960,7 +977,11 @@ void (async () => {
     const st = await req("ui.state.get")
     S.follow = !!st?.follow && S.followAvailable
     if (S.follow) await followTick()
-    if (S.view === "list" && st?.session && S.sessions.some((s) => s.agent === st.session.agent && s.id === st.session.id)) await openSession(st.session.agent, st.session.id, st.selected)
+    if (S.view === "list" && st?.session && S.sessions.some((s) => s.agent === st.session.agent && s.id === st.session.id)) {
+      await openSession(st.session.agent, st.session.id, st.selected)
+      // narrow panels reopen on the step you were reading
+      if (st.detail && S.session && S.selected) (S.showDetailNarrow = true), renderRun()
+    }
     else if (S.view === "list") renderList()
   } catch {}
 })()

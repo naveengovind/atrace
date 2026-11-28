@@ -112,7 +112,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .split.narrow .d-back { display: inline-flex; }
 
 /* turns: sticky headers with the prompt that started them */
-.turn { position: sticky; top: 0; z-index: 2; display: flex; gap: 6px; padding: 9px 12px 8px calc(6px + var(--d) * 16px); background: var(--bg); border-top: 1px solid var(--rule); cursor: pointer; }
+.turn { position: sticky; top: 0; z-index: 2; display: flex; gap: 6px; padding: 9px 12px 8px calc(6px + var(--d) * 16px + var(--x, 0px)); background: var(--bg); border-top: 1px solid var(--rule); cursor: pointer; }
 .turn:first-child { border-top: 0; }
 .turn:hover { background: color-mix(in srgb, var(--hover) 100%, var(--bg)); }
 .turn.sel { background: color-mix(in srgb, var(--sel) 100%, var(--bg)); box-shadow: inset 2px 0 0 var(--primary); }
@@ -124,7 +124,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .turn-prompt { color: var(--fg); opacity: .78; font-size: 12.5px; line-height: 1.4; max-height: 2.8em; overflow: hidden; word-break: break-word; margin-top: 1px; }
 
 /* steps: the model's words, and the tools it ran under them; each row's time drawn behind it */
-.step { position: relative; display: flex; align-items: center; gap: 7px; min-height: 27px; padding: 3px 12px 3px calc(6px + var(--d) * 16px); cursor: pointer; }
+.step { position: relative; display: flex; align-items: center; gap: 7px; min-height: 27px; padding: 3px 12px 3px calc(6px + var(--d) * 16px + var(--x, 0px)); cursor: pointer; }
 .step:hover { background: var(--hover); }
 .step.sel { background: var(--sel); box-shadow: inset 2px 0 0 var(--primary); }
 .lane { width: 56px; height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--fg) 8%, transparent); position: relative; flex: none; overflow: hidden; }
@@ -134,7 +134,9 @@ h1, h2, h3, h4, p { margin: 0; }
 .step .mark.running ~ .lane .lane-bar { background: var(--warn); }
 .run { container-type: inline-size; }
 @container (max-width: 460px) { .lane { display: none; } }
-.step.grouped { padding-left: calc(26px + var(--d) * 16px); background-image: linear-gradient(var(--rule), var(--rule)); background-repeat: no-repeat; background-size: 1px 100%; background-position: calc(20px + var(--d) * 16px) 0; }
+.step.grouped { padding-left: calc(26px + var(--d) * 16px + var(--x, 0px)); background-image: linear-gradient(var(--rule), var(--rule)); background-repeat: no-repeat; background-size: 1px 100%; background-position: calc(20px + var(--d) * 16px + var(--x, 0px)) 0; }
+.sub-tag { color: var(--k-agent); font-size: 11.5px; margin-right: 6px; }
+.reasoning { color: var(--muted); font-style: italic; }
 .step.grouped.sel { background-color: var(--sel); }
 .step.grouped:hover { background-color: var(--hover); }
 .caret { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); border-radius: 4px; flex: none; }
@@ -162,7 +164,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .mark.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 13%, transparent); }
 .mark.running { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
 .t-dur { color: var(--muted); font-size: 12px; flex: none; min-width: 42px; text-align: right; }
-.more-rows { display: block; width: 100%; padding: 6px 12px 6px calc(28px + var(--d) * 16px); color: var(--primary); font-size: 12px; }
+.more-rows { display: block; width: 100%; padding: 6px 12px 6px calc(28px + var(--d) * 16px + var(--x, 0px)); color: var(--primary); font-size: 12px; }
 
 /* ---------- detail ---------- */
 .d-head { display: grid; grid-template-columns: auto 1fr auto; gap: 4px 8px; align-items: start; margin-bottom: 4px; }
