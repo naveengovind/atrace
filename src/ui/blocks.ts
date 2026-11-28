@@ -66,10 +66,37 @@ function code(text: string, L: Limits, o: Omit<Extract<Block, { k: "code" }>, "k
   return out
 }
 
+/** Over the limit, cut pasted material (largest first) before the person's own words around it. */
+function shrinkPastes(text: string, limit: number): { text: string; cut: number } {
+  let excess = text.length - limit
+  if (excess <= 0) return { text, cut: 0 }
+  const re = /(<pasted_content\b[^>]*>)([\s\S]*?)(<\/pasted_content\b[^>]*>)/g
+  const bodies = [...text.matchAll(re)].map((m) => m[2]!.length).sort((a, b) => b - a)
+  if (!bodies.length) return { text, cut: 0 }
+  const cuts = new Map<number, number>() // body length → chars to cut from it (largest first)
+  for (const len of bodies) {
+    if (excess <= 0) break
+    const c = Math.min(excess + 48, Math.max(0, len - 400)) // 48: room for the "… [n more characters]" marker
+    if (c > 0 && !cuts.has(len)) cuts.set(len, c), (excess -= c)
+  }
+  let cut = 0
+  const out = text.replace(re, (all, open: string, body: string, close: string) => {
+    const c = cuts.get(body.length)
+    if (!c) return all
+    cuts.delete(body.length)
+    cut += c
+    return `${open}${body.slice(0, body.length - c)}\n… [${c.toLocaleString()} more characters]\n${close}`
+  })
+  return { text: out, cut }
+}
+
 function prose(text: string, L: Limits, muted = false): Block[] {
-  const t = text.length > L.text ? text.slice(0, L.text) : text
+  const shrunk = shrinkPastes(text, L.text)
+  const src = shrunk.text
+  const t = src.length > L.text ? src.slice(0, L.text) : src
   const out: Block[] = [{ k: "md", text: t, muted }]
-  if (text.length > L.text) out.push({ k: "more", text: `${(text.length - L.text).toLocaleString()} more characters — o to expand` })
+  const more = shrunk.cut + Math.max(0, src.length - L.text)
+  if (more > 0) out.push({ k: "more", text: `${more.toLocaleString()} more characters — o to expand` })
   return out
 }
 

@@ -451,7 +451,7 @@ function renderHeader() {
   const summary = st
     ? `${plural(st.llm, "model call")} and ${plural(st.tool, "tool call")}${st.agent ? `, ${plural(st.agent, "subagent")}` : ""} over ${dur(t.root.dur) || "—"}. ${num(st.tokIn)} tokens in, ${num(st.tokOut)} out${st.errors ? `. ${plural(st.errors, "failure")}` : ""}.`
     : ""
-  const strip = t?.turns?.length ? turnStrip(t.turns) : null
+  const strip = t?.turns?.length > 1 ? turnStrip(t.turns) : null
   const agentChips = S.follow && S.wsAgents.length > 1
     ? h("div", { class: "agent-chips" }, ...S.wsAgents.map((a) => h("button", {
         class: `agent-chip ${S.session?.id === a.sessionId ? "on" : ""}`,
@@ -468,11 +468,15 @@ function renderHeader() {
       S.followAvailable ? h("button", { class: `follow ${S.follow ? "on" : ""}`, title: "Show the agent you're working with in the focused workspace", onclick: () => setFollow(!S.follow) }, icon("follow"), S.follow ? "Following" : "Follow") : null),
     agentChips,
     S.follow && S.followNote ? h("p", { class: "hint" }, S.followNote) : null,
-    summary ? h("p", { class: "summary" }, summary) : null,
+    h("div", { class: "head-line" },
+      summary ? h("p", { class: "summary" }, summary) : null,
+      st?.quickHooks || S.showHooks
+        ? h("label", { class: "toggle", title: "Hooks that finished in under a quarter second and didn't fail" },
+            h("input", { type: "checkbox", role: "switch", checked: S.showHooks || null, onchange: (e: Event) => setHooks((e.target as HTMLInputElement).checked) }),
+            `Quick hooks (${st?.quickHooks ?? 0})`)
+        : null),
     strip,
-    m?.notes?.length ? h("p", { class: "caveat" }, m.notes.join(" ")) : null,
-    h("div", { class: "head-tools" },
-      h("label", { class: "toggle" }, h("input", { type: "checkbox", checked: S.showHooks || null, onchange: (e: Event) => setHooks((e.target as HTMLInputElement).checked) }), "Show quick hooks")),
+    m?.notes?.length ? h("p", { class: "caveat" }, m.notes.join(". ").replace(/\.\./g, ".")) : null,
     S.loading ? h("p", { class: "hint" }, S.loading) : null,
     S.error ? h("p", { class: "hint bad" }, S.error) : null)
 }
@@ -790,6 +794,33 @@ function groups(blocks: any[]) {
   return out
 }
 
+const INJECTED = "system-reminder|local-command-caveat|local-command-stdout|environment_context|user_instructions|codex_internal_context"
+const PROMPT_PART = new RegExp(`<(pasted_content|${INJECTED})\\b[^>]*>([\\s\\S]*?)(?:<\\/\\1\\b[^>]*>|$)`, "g") // unclosed when the text was cut short
+
+/** A prompt as the person wrote it: slash commands as commands, pasted text and agent-added context folded away. */
+function promptView(text: string): El[] {
+  const name = text.match(/<command-name>([\s\S]*?)<\/command-name>/)
+  if (name) {
+    const args = text.match(/<command-args>([\s\S]*?)<\/command-args>/)?.[1]?.trim() ?? ""
+    return [h("p", { class: "cmd" }, h("code", { class: "icode" }, name[1]!.trim()), args ? ` ${args}` : "")]
+  }
+  const out: El[] = []
+  let last = 0
+  const words = (s: string) => s.trim() && out.push(md(s.trim()))
+  for (const m of text.matchAll(PROMPT_PART)) {
+    words(text.slice(last, m.index))
+    const inner = m[2]!.trim()
+    const lines = inner.split("\n").length
+    const pasted = m[1] === "pasted_content"
+    out.push(h("details", { class: "ctx fold" },
+      h("summary", {}, pasted ? `Pasted text, ${lines} ${lines === 1 ? "line" : "lines"}` : `Added by the agent (${m[1]!.replace(/[_-]/g, " ")})`),
+      h("div", { class: "fold-body" }, pasted ? md(inner) : h("pre", { class: "code wrap" }, inner))))
+    last = m.index! + m[0].length
+  }
+  words(text.slice(last))
+  return out.length ? out : [h("p", { class: "muted" }, "(empty)")]
+}
+
 function section(title: string, kids: Kid[], opts: { tone?: string; collapsible?: boolean; open?: boolean; note?: string } = {}): El {
   const body = h("div", { class: "sec-body" }, ...kids)
   if (opts.collapsible) {
@@ -844,7 +875,7 @@ function detailSections(d: any): El[] {
 
   if (n.kind === "turn" || n.kind === "agent" || n.kind === "session") {
     for (const c of cards) {
-      if (c.title === "Input") out.push(section(n.kind === "agent" ? "Task it was given" : "Prompt", groups(c.blocks).flatMap((g) => g.blocks.map(block))))
+      if (c.title === "Input") out.push(section(n.kind === "agent" ? "Task it was given" : "Prompt", groups(c.blocks).flatMap((g) => g.blocks.flatMap((b: any) => (b.k === "md" || b.k === "text" ? promptView(String(b.text ?? "")) : [block(b)])))))
       else if (c.title === "Output") out.push(section(n.kind === "agent" ? "What it reported" : "Final response", groups(c.blocks).flatMap((g) => g.blocks.map(block))))
     }
     if (d.breakdown) out.push(section("Where the time went", [timeBreakdown(d.breakdown)]))

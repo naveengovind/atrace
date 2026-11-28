@@ -266,6 +266,7 @@ export function openTrace(input: { agent: AgentId; id: string }) {
     root: row(o.h.root),
     stats: {
       turns: turns.length, llm: g.llm, tool: g.tool, agent: g.agent, errors: g.errors,
+      quickHooks: [...o.h.root.walk()].filter(isFastHook).length,
       llmTime: g.llmTime, toolTime: g.toolTime,
       tokIn: g.tokens.input + g.tokens.cacheRead + g.tokens.cacheWrite, tokOut: g.tokens.output,
       models: [...g.models].map(([k, n]) => ({ model: k, n })),

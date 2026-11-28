@@ -109,8 +109,13 @@ function promptLabel(text, n = 90) {
   const sum = text.match(/<summary>([\s\S]*?)<\/summary>/);
   if (sum && text.includes("<task-notification>"))
     return oneLine(sum[1], n);
-  const stripped = text.replace(TAG_RE, "").trim();
-  return stripped ? oneLine(stripped, n) : "(injected context)";
+  const PASTE = /<pasted_content\b[^>]*>[\s\S]*?<\/pasted_content\b[^>]*>/g;
+  const noTags = text.replace(TAG_RE, "");
+  const pasted = PASTE.test(noTags);
+  const own = noTags.replace(PASTE, " ").trim();
+  if (pasted)
+    return own ? oneLine(`${oneLine(own, n)} (with pasted text)`, n + 20) : "(pasted text)";
+  return own ? oneLine(own, n) : "(injected context)";
 }
 function toolCategory(name) {
   const n = name.toLowerCase().replace(/^mcp__\w+?__/, "");
@@ -3157,11 +3162,43 @@ function code(text, L, o = {}) {
     out.push({ k: "more", text: `${more.toLocaleString()} more lines — o to expand` });
   return out;
 }
+function shrinkPastes(text, limit) {
+  let excess = text.length - limit;
+  if (excess <= 0)
+    return { text, cut: 0 };
+  const re = /(<pasted_content\b[^>]*>)([\s\S]*?)(<\/pasted_content\b[^>]*>)/g;
+  const bodies = [...text.matchAll(re)].map((m) => m[2].length).sort((a, b) => b - a);
+  if (!bodies.length)
+    return { text, cut: 0 };
+  const cuts = new Map;
+  for (const len of bodies) {
+    if (excess <= 0)
+      break;
+    const c = Math.min(excess + 48, Math.max(0, len - 400));
+    if (c > 0 && !cuts.has(len))
+      cuts.set(len, c), excess -= c;
+  }
+  let cut = 0;
+  const out = text.replace(re, (all, open, body, close) => {
+    const c = cuts.get(body.length);
+    if (!c)
+      return all;
+    cuts.delete(body.length);
+    cut += c;
+    return `${open}${body.slice(0, body.length - c)}
+… [${c.toLocaleString()} more characters]
+${close}`;
+  });
+  return { text: out, cut };
+}
 function prose(text, L, muted = false) {
-  const t = text.length > L.text ? text.slice(0, L.text) : text;
+  const shrunk = shrinkPastes(text, L.text);
+  const src = shrunk.text;
+  const t = src.length > L.text ? src.slice(0, L.text) : src;
   const out = [{ k: "md", text: t, muted }];
-  if (text.length > L.text)
-    out.push({ k: "more", text: `${(text.length - L.text).toLocaleString()} more characters — o to expand` });
+  const more = shrunk.cut + Math.max(0, src.length - L.text);
+  if (more > 0)
+    out.push({ k: "more", text: `${more.toLocaleString()} more characters — o to expand` });
   return out;
 }
 var fileImages = new Map;
@@ -3920,6 +3957,7 @@ function openTrace(input) {
       tool: g.tool,
       agent: g.agent,
       errors: g.errors,
+      quickHooks: [...o.h.root.walk()].filter(isFastHook).length,
       llmTime: g.llmTime,
       toolTime: g.toolTime,
       tokIn: g.tokens.input + g.tokens.cacheRead + g.tokens.cacheWrite,

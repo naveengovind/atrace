@@ -86,8 +86,13 @@ export function promptLabel(text: string, n = 90): string {
   }
   const sum = text.match(/<summary>([\s\S]*?)<\/summary>/)
   if (sum && text.includes("<task-notification>")) return oneLine(sum[1]!, n)
-  const stripped = text.replace(TAG_RE, "").trim()
-  return stripped ? oneLine(stripped, n) : "(injected context)"
+  // the person's own words first; pasted material is noted after them
+  const PASTE = /<pasted_content\b[^>]*>[\s\S]*?<\/pasted_content\b[^>]*>/g
+  const noTags = text.replace(TAG_RE, "")
+  const pasted = PASTE.test(noTags)
+  const own = noTags.replace(PASTE, " ").trim()
+  if (pasted) return own ? oneLine(`${oneLine(own, n)} (with pasted text)`, n + 20) : "(pasted text)"
+  return own ? oneLine(own, n) : "(injected context)"
 }
 
 /** Canonical tool category, so stats and icons line up across agents' naming. */
