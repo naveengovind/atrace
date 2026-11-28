@@ -135,9 +135,24 @@ class ClaudeTranscript {
       else if (t === "tool_use") this.b.toolCall(blk.id ?? this.b.nextId("tool"), ts, blk.name ?? "tool", blk.input, { llmId: id })
       else if (t === "server_tool_use")
         this.b.toolCall(blk.id ?? this.b.nextId("srv"), ts, blk.name ?? "server_tool", blk.input, { llmId: id, server: true })
-      else if (typeof t === "string" && t.endsWith("_tool_result"))
-        this.b.toolResult(blk.tool_use_id, ts, { output: contentText(blk.content) })
+      else if (typeof t === "string" && t.endsWith("_tool_result")) this.serverResult(blk, ts)
     }
+  }
+
+  /** A server tool's result (web search, advisor…). Some arrive encrypted: say so instead of showing nothing. */
+  private serverResult(blk: any, ts: number | null) {
+    const c = blk.content
+    const kind = typeof c?.type === "string" ? c.type : ""
+    if (kind.endsWith("redacted_result") || c?.encrypted_content) {
+      const name = blk.type.replace(/_tool_result$/, "")
+      this.b.toolResult(blk.tool_use_id, ts, {
+        output: `The ${name} reply isn't in the transcript in readable form: the API returns it encrypted and Claude Code saves only that (${kind || "encrypted_content"}), so no viewer can show it. The model that called it still received the reply.`,
+      })
+    } else if (kind.endsWith("_tool_result_error") || kind.endsWith("_error")) {
+      const code = String(c?.error_code ?? "error")
+      const why: Record<string, string> = { execution_time_exceeded: "it took too long", unavailable: "the service was unavailable", too_many_requests: "too many requests", max_uses_exceeded: "it was used too many times" }
+      this.b.toolResult(blk.tool_use_id, ts, { output: `Failed: ${why[code] ?? code.replace(/_/g, " ")} (${code})`, error: code })
+    } else this.b.toolResult(blk.tool_use_id, ts, { output: contentText(c) })
   }
 
   private user(d: any, ts: number | null) {

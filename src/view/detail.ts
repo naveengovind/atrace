@@ -160,7 +160,8 @@ function tool(sp: Span, cx: Ctx): Section[] {
   const input = toolInputBlocks(sp, cx)
   const cat = toolCategory(sp.attrs.tool ?? "")
   const out: Section[] = [
-    sec("input", input.some((b) => b.k === "diff") ? "Change" : INPUT_TITLE[cat] ?? "Arguments", input),
+    // a call with no arguments (the advisor) gets no empty "Arguments" heading
+    ...(input.length ? [sec("input", input.some((b) => b.k === "diff") ? "Change" : INPUT_TITLE[cat] ?? "Arguments", input)] : []),
     sp.error ? sec("output", "Failed", toolOutputBlocks(sp, cx), { tone: "bad" }) : sec("output", "Output", toolOutputBlocks(sp, cx)),
   ]
   const rows: Fact[] = []
