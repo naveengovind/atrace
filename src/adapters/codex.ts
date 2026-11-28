@@ -11,7 +11,7 @@ import { homedir } from "node:os"
 import { TraceBuilder, linkChild } from "../core/builder"
 import { clip, contentText, extractImages, oneLine, parseTs, toolLabel } from "../core/format"
 import { JsonlTail, mtimeOf, safeJson, type Adapter, type SessionHandle, type SessionRef } from "../core/session"
-import { openReadonly } from "../core/sqlite"
+import { openReadonly, zstdDecompress } from "../core/sqlite"
 import { Span } from "../core/span"
 
 const HOME = process.env.CODEX_HOME ?? join(homedir(), ".codex")
@@ -50,7 +50,7 @@ class Rollout {
     if (this.tail) lines = this.tail.read()
     else {
       if (this.loaded) return false
-      lines = Bun.zstdDecompressSync(readFileSync(this.path)).toString("utf8").split("\n")
+      lines = zstdDecompress(readFileSync(this.path)).toString("utf8").split("\n")
     }
     this.loaded = true
     for (const line of lines) {

@@ -5,7 +5,7 @@
  */
 import { fmtDur, humanTokens, tildify, toolCategory, toolLabel, type ImageRef } from "../core/format"
 import { aggregate, Span, spanDuration, type Usage } from "../core/span"
-import { langForPath, sniffLang, splitHeredocs } from "./highlight"
+import { langForPath, sniffLang, splitHeredocs } from "../core/lang"
 import { existsSync, readFileSync, statSync } from "node:fs"
 
 export type Block =

@@ -7,6 +7,7 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
+import { createHash } from "node:crypto"
 import { homedir } from "node:os"
 import { TraceBuilder } from "../core/builder"
 import { contentText, oneLine, parseTs } from "../core/format"
@@ -14,6 +15,9 @@ import { RebuildSession } from "../core/rebuild"
 import type { Adapter, SessionRef } from "../core/session"
 
 const ROOT = join(homedir(), ".gemini", "tmp")
+
+/** macOS privacy-protected home folders: reading them from an app (e.g. inside Orca) raises a permission prompt. */
+const PROTECTED = new Set(["Library", "Documents", "Desktop", "Downloads", "Pictures", "Movies", "Music", "Public", "Applications"])
 
 let hashMap: Map<string, string> | null = null
 /** projectHash is sha256 of the project path: map it back by hashing likely candidates. */
@@ -26,7 +30,9 @@ function projectPath(hash: string): string {
       if (depth < 0) return
       let kids: string[] = []
       try {
-        kids = readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".") && d.name !== "Library" && d.name !== "node_modules").map((d) => join(dir, d.name))
+        kids = readdirSync(dir, { withFileTypes: true })
+          .filter((d) => d.isDirectory() && !d.name.startsWith(".") && !(dir === home && PROTECTED.has(d.name)) && d.name !== "node_modules")
+          .map((d) => join(dir, d.name))
       } catch {
         return
       }
@@ -36,7 +42,7 @@ function projectPath(hash: string): string {
       }
     }
     addKids(home, 2)
-    for (const c of cands) hashMap.set(new Bun.CryptoHasher("sha256").update(c).digest("hex"), c)
+    for (const c of cands) hashMap.set(createHash("sha256").update(c).digest("hex"), c)
   }
   return hashMap.get(hash) ?? ""
 }

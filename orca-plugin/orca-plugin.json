@@ -1,0 +1,25 @@
+{
+  "manifestVersion": 2,
+  "id": "atrace",
+  "name": "atrace",
+  "version": "0.1.0",
+  "description": "Trace viewer for coding-agent sessions (Claude Code, Codex, OpenCode, Cursor CLI, Antigravity, Gemini CLI, Pi, Droid, Goose), rebuilt from the transcripts each agent writes to disk.",
+  "engines": {
+    "orca": ">=1.4.246"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "dist/worker.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "traces",
+        "title": "Agent traces",
+        "icon": "activity",
+        "entry": "panel/index.html",
+        "ui": "html"
+      }
+    ]
+  },
+  "capabilities": []
+}

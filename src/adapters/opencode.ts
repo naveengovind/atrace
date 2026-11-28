@@ -9,18 +9,17 @@
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { homedir } from "node:os"
-import type { Database } from "bun:sqlite"
 import { TraceBuilder, linkChild } from "../core/builder"
 import { contentText, extractImages, oneLine, parseTs } from "../core/format"
 import { RebuildSession } from "../core/rebuild"
 import type { Adapter, SessionRef } from "../core/session"
-import { openReadonly } from "../core/sqlite"
+import { openReadonly, type Db } from "../core/sqlite"
 import type { Span } from "../core/span"
 
 const DB = join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "opencode", "opencode.db")
 
-let shared: Database | null = null
-function db(): Database {
+let shared: Db | null = null
+function db(): Db {
   if (!shared) shared = openReadonly(DB)
   return shared
 }

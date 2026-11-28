@@ -84,3 +84,18 @@ bun test/snap-span.tsx out.json claude <id> Edit 0   # render one observation pa
 bun test/snap.tsx out/ <id> e j j snap:name     # headless frames (KITTY=1 for kitty keys)
 uv run test/render.py out/*.json                # frames → PNG
 ```
+
+## Orca plugin
+
+`orca-plugin/` is the same viewer as an [Orca](https://www.onorca.dev) sidebar panel ("Agent traces").
+A Node worker (`src/orca/worker.ts` → `orca-plugin/dist/worker.mjs`) runs the same adapters under Orca's
+Node and answers the panel in pages under Orca's 1 MiB limit; the panel (`src/orca/panel/app.ts` →
+`orca-plugin/panel/app.js`) is an HTML page styled from Orca's theme variables, with highlight.js, HTML diffs
+and full-resolution images. It reopens on the last session you viewed and polls live sessions.
+
+```
+bun run build:orca                                   # rebuild dist/worker.mjs and panel/app.js
+orca plugin dev load orca-plugin --json              # load it (asks for approval the first time)
+orca plugin open local.atrace --panel traces --json  # show it
+bun test/verify-service.ts                           # largest worker answer over every span (must stay < 1 MiB)
+```

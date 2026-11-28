@@ -9,7 +9,8 @@
   "scripts": {
     "start": "bun src/cli.tsx",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:orca": "bun build src/orca/worker.ts --target node --format esm --outfile orca-plugin/dist/worker.mjs && bun build src/orca/panel/app.ts --target browser --format esm --minify --outfile orca-plugin/panel/app.js"
   },
   "dependencies": {
     "@opentui/core": "0.9.9",
