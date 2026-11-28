@@ -185,7 +185,7 @@ function Picker({ sessions, scanning, errors, onOpen, onQuit, state }: {
       { t: " ", bg },
       { t: padEnd(tildify(s.cwd), 28), fg: T.muted, bg },
       { t: padStart(ago(s.updated), 9), fg: live ? T.live : T.muted, bg },
-      { t: padStart(size(s.size), 7), fg: T.faint, bg },
+      { t: padStart(s.size ? size(s.size) : "", 7), fg: T.faint, bg },
       { t: " ".repeat(W), bg },
     ])
   }

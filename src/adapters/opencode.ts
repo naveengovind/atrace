@@ -93,7 +93,8 @@ function buildV2(b: TraceBuilder, sid: string, onChild: (t: Span, c: string) => 
         let end = parseTs(d.time?.streamed)
         if (end == null)
           for (const c of content) {
-            const t = parseTs(c.time?.completed) ?? parseTs(c.time?.created)
+            // a tool's time.completed is when the tool finished, not when the model emitted it
+            const t = c.type === "tool" ? parseTs(c.time?.created) : (parseTs(c.time?.completed) ?? parseTs(c.time?.created))
             if (t != null && (end == null || t > end)) end = t
           }
         end ??= created

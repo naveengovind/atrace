@@ -131,7 +131,7 @@ export function rowLine(
   if (sp.kind === "llm") {
     const u = sp.attrs.usage
     const calls: string[] = sp.attrs.calls ?? []
-    name.push({ t: String(sp.attrs.model ?? sp.name).replace(/^claude-/, ""), fg: T.llm, bg, b: opts.selected })
+    name.push({ t: String(sp.attrs.model ?? sp.name).split("/").pop()!.replace(/^claude-/, ""), fg: T.llm, bg, b: opts.selected })
     name.push({ t: `  ${humanTokens(u?.output ?? 0)} out`, fg: T.muted, bg })
     if (calls.length) name.push({ t: `  → ${calls.slice(0, 3).join(", ")}${calls.length > 3 ? "…" : ""}`, fg: T.tool, bg })
     else name.push({ t: "  → reply", fg: T.muted, bg })
