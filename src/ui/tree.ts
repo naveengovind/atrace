@@ -1,7 +1,7 @@
 import { fmtDur, humanTokens } from "../core/format"
 import { Span, spanDuration } from "../core/span"
 import type { Line, Seg } from "./lines"
-import { padEnd, padStart, width } from "./lines"
+import { padEnd, padStart, trunc, width } from "./lines"
 import { SHORT, T, TYPE } from "./theme"
 import { flatten, isQuickHook, kidsOf, QUICK_HOOK_S } from "../view/tree"
 import { buildRow } from "../view/rows"
@@ -113,10 +113,16 @@ export interface RowOpts {
   maxTurn: number
   mode: ViewMode
   laneW: number // timeline only
+  /** most lines a row may take (tree mode); turns and model calls use them when their words need it */
+  maxLines?: number
 }
 
-/** One tree row, exactly `w` columns, drawn from the shared RowSpec (words, status, timing, counts). */
-export function rowLine(r: Row, st: TreeState, w: number, o: RowOpts): Line {
+/**
+ * One tree row as 1..maxLines lines, each exactly `w` columns, drawn from the shared RowSpec.
+ * Turns put their prompt under the header; model calls let what the model said run on; other rows,
+ * and every row in timeline mode, stay on one line.
+ */
+export function rowLines(r: Row, st: TreeState, w: number, o: RowOpts): Line[] {
   const { sp, depth } = r
   const spec = buildRow(sp, { hooks: st.showHooks, now: o.now })
   const bg = o.selected ? T.sel : undefined
@@ -128,19 +134,23 @@ export function rowLine(r: Row, st: TreeState, w: number, o: RowOpts): Line {
     badge(sp.kind),
     { t: " ", bg },
   ]
+  const leadW = lead.reduce((a, s) => a + width(s.t), 0)
+  // continuation lines: the selection bar and tree guides carry on; text aligns under the label
+  const cont = (): Seg[] => [
+    { t: o.selected ? "▎" : " ", fg: T.bright, bg },
+    { t: "│ ".repeat(depth), fg: T.ghost, bg },
+    { t: spec.kids && st.expanded.has(sp.id) ? "│ " : "  ", fg: T.ghost, bg },
+    { t: " ".repeat(leadW - 1 - 2 * depth - 2), bg },
+  ]
   const failed = spec.status?.kind === "failed"
   const running = spec.status?.kind === "running"
   const nameFg = failed ? T.error : o.selected ? T.bright : spec.style === "thinking" || spec.style === "quiet" ? T.muted : T.text
-  const name: Seg[] = [{ t: spec.label, fg: nameFg, bg, b: spec.style === "turn" || spec.style === "session" || o.selected, u: o.match }]
-  if (spec.tag) name.push({ t: ` ${spec.tag}`, fg: TYPE.agent!.fg, bg })
-  if (spec.detail) name.push({ t: "  " + spec.detail, fg: o.selected ? T.text : T.muted, bg, u: o.match })
-  if (spec.diff) name.push({ t: `  +${spec.diff.add}`, fg: T.ok, bg }, { t: ` −${spec.diff.del}`, fg: T.error, bg })
-  if (failed) name.unshift({ t: spec.status!.text === "failed" ? "✕ " : `✕ ${spec.status!.text} `, fg: T.error, bg })
-  if (running) name.unshift({ t: "◌ ", fg: T.warn, bg })
-
   const d = spec.dur
   const lat = spec.durText || "…"
-  const leadW = lead.reduce((a, s) => a + width(s.t), 0)
+  const max = o.mode === "tree" ? Math.max(1, Math.min(3, o.maxLines ?? 1)) : 1
+  const status: Seg[] = []
+  if (running) status.push({ t: "◌ ", fg: T.warn, bg })
+  if (failed) status.push({ t: spec.status!.text === "failed" ? "✕ " : `✕ ${spec.status!.text} `, fg: T.error, bg })
 
   if (o.mode === "tree") {
     const tok = spec.tokens && (spec.tokens.in || spec.tokens.out) ? `${humanTokens(spec.tokens.in)}→${humanTokens(spec.tokens.out)}` : ""
@@ -150,13 +160,82 @@ export function rowLine(r: Row, st: TreeState, w: number, o: RowOpts): Line {
       { t: " ", bg },
     ]
     const nameW = Math.max(4, w - leadW - 21)
-    return [...lead, ...fitSegs(name, nameW, bg), ...right]
+    const contW = Math.max(4, w - leadW - 1)
+    const finish = (segs: Seg[], width_: number) => [...cont(), ...fitSegs(segs, width_, bg), { t: " ", bg }]
+    // a turn: header (label + counts), then the prompt below it
+    if (max > 1 && spec.style === "turn" && spec.detail) {
+      const counts = spec.counts ? `  ${spec.counts.steps} ${spec.counts.steps === 1 ? "call" : "calls"}, ${spec.counts.tools} ${spec.counts.tools === 1 ? "tool" : "tools"}` : ""
+      const head: Seg[] = [...status, { t: spec.label, fg: nameFg, bg, b: true, u: o.match }, { t: counts, fg: T.faint, bg }]
+      const prompt = flow(spec.detail, contW, max - 1)
+      return [[...lead, ...fitSegs(head, nameW, bg), ...right], ...prompt.map((t) => finish([{ t, fg: o.selected ? T.text : T.muted, bg, u: o.match }], contW))]
+    }
+    // a model call: what it said runs onto more lines
+    if (max > 1 && (spec.style === "say" || spec.style === "thinking")) {
+      const sw = status.reduce((a, s) => a + width(s.t), 0)
+      const text = flow(spec.label, nameW - sw, max, contW)
+      if (text.length > 1) {
+        const first: Seg[] = [...status, { t: text[0]!, fg: nameFg, bg, b: o.selected, i: spec.style === "thinking", u: o.match }]
+        return [[...lead, ...fitSegs(first, nameW, bg), ...right], ...text.slice(1).map((t) => finish([{ t, fg: nameFg, bg, i: spec.style === "thinking", u: o.match }], contW))]
+      }
+    }
+  }
+  const name: Seg[] = [...status, { t: spec.label, fg: nameFg, bg, b: spec.style === "turn" || spec.style === "session" || o.selected, i: spec.style === "thinking", u: o.match }]
+  if (spec.tag) name.push({ t: ` ${spec.tag}`, fg: TYPE.agent!.fg, bg })
+  if (spec.detail) name.push({ t: "  " + spec.detail, fg: o.selected ? T.text : T.muted, bg, u: o.match })
+  if (spec.diff) name.push({ t: `  +${spec.diff.add}`, fg: T.ok, bg }, { t: ` −${spec.diff.del}`, fg: T.error, bg })
+  if (o.mode === "tree") {
+    const tok = spec.tokens && (spec.tokens.in || spec.tokens.out) ? `${humanTokens(spec.tokens.in)}→${humanTokens(spec.tokens.out)}` : ""
+    const right: Seg[] = [
+      { t: padStart(tok, 12), fg: T.faint, bg },
+      { t: padStart(lat, 8), fg: running ? T.warn : (d ?? 0) >= 30 ? T.warn : (d ?? 0) >= 5 ? T.text : T.muted, bg, b: (d ?? 0) >= 5 },
+      { t: " ", bg },
+    ]
+    return [[...lead, ...fitSegs(name, Math.max(4, w - leadW - 21), bg), ...right]]
   }
   // timeline: label column + lane
   const labelW = Math.max(10, w - o.laneW - 1)
   const nameW = Math.max(4, labelW - leadW)
   const laneBg = o.selected ? T.selLane : T.lane
-  return [...lead, ...fitSegs(name, nameW, bg), { t: " ", bg }, ...laneSegs(sp, axis(sp, st, o.maxTurn, o.now), o.laneW, o.now, laneBg, lat)]
+  return [[...lead, ...fitSegs(name, nameW, bg), { t: " ", bg }, ...laneSegs(sp, axis(sp, st, o.maxTurn, o.now), o.laneW, o.now, laneBg, lat)]]
+}
+
+/** One tree row on a single line (timeline mode, tests). */
+export function rowLine(r: Row, st: TreeState, w: number, o: RowOpts): Line {
+  return rowLines(r, st, w, { ...o, maxLines: 1 })[0]!
+}
+
+/**
+ * Word-wrap text into at most `maxLines` lines: the first `firstW` wide, the rest `restW`; the last line
+ * ends in … when text remains.
+ */
+export function flow(text: string, firstW: number, maxLines: number, restW = firstW): string[] {
+  const words = text.replace(/\s+/g, " ").trim().split(" ")
+  const lines: string[] = []
+  let cur = ""
+  const widthOf = (idx: number) => (idx === 0 ? firstW : restW)
+  const limit = () => widthOf(lines.length)
+  for (let k = 0; k < words.length; k++) {
+    const word = words[k]!
+    const next = cur ? `${cur} ${word}` : word
+    if (width(next) <= limit()) {
+      cur = next
+      continue
+    }
+    if (!cur) {
+      // a single word wider than the line: cut it
+      lines.push(trunc(word, limit()))
+      if (lines.length === maxLines) return lines
+      continue
+    }
+    lines.push(cur)
+    cur = word
+    if (lines.length === maxLines) {
+      lines[maxLines - 1] = trunc(`${lines[maxLines - 1]} ${words.slice(k).join(" ")}`, widthOf(maxLines - 1))
+      return lines
+    }
+  }
+  if (cur) lines.push(trunc(cur, limit()))
+  return lines
 }
 
 export function fitSegs(segs: Seg[], w: number, bg?: string): Seg[] {

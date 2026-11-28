@@ -15,7 +15,7 @@ import { fit, LineView, padEnd, padStart, width, type Line, type Seg } from "./l
 import { shownAs } from "../view/tree"
 import { buildRun } from "../view/rows"
 import { isLive, LIVE_WINDOW_S, matches } from "../view/list"
-import { axis, buildRows, hasKids, laneHeader, rowLine, type TreeState, type ViewMode } from "./tree"
+import { axis, buildRows, hasKids, laneHeader, rowLines, type TreeState, type ViewMode } from "./tree"
 import { T, TYPE } from "./theme"
 
 
@@ -253,6 +253,8 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   const [cursor, setCursor] = useState(0)
   const [zoomIds, setZoomIds] = useState<string[]>([])
   const [showHooks, setShowHooks] = useState(false)
+  /** most lines a tree row may take: 3, 2 or 1 (d cycles) */
+  const [density, setDensity] = useState(3)
   const [follow, setFollow] = useState(follow0)
   const [focus, setFocus] = useState<"tree" | "detail">("tree")
   const [maxed, setMaxed] = useState(false)
@@ -365,10 +367,29 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   const listH = Math.max(1, treeH - 2)
   const laneW = mode === "timeline" ? Math.max(12, Math.floor(leftW * 0.5)) : 0
 
-  let top = topRef.current
+  // rows can take several lines (turn prompts, what a model said): draw rows from `top` until the tree is
+  // full, moving `top` so the cursor's whole row is on screen
+  const rowOpts = (i: number) => ({ selected: i === cur, match: matches.has(rows[i]!.sp.id), now, maxTurn, mode, laneW, maxLines: density })
+  const drawn = new Map<number, Line[]>()
+  const linesOf = (i: number) => {
+    let l = drawn.get(i)
+    if (!l) drawn.set(i, (l = rowLines(rows[i]!, st, leftW, rowOpts(i))))
+    return l
+  }
+  let top = Math.max(0, Math.min(topRef.current, rows.length - 1))
   if (cur < top) top = cur
-  if (cur >= top + listH) top = cur - listH + 1
-  top = Math.max(0, Math.min(top, Math.max(0, rows.length - listH)))
+  for (let used = 0, i = cur; i >= top; i--) {
+    used += linesOf(i).length
+    if (used > listH) {
+      top = i + 1
+      break
+    }
+  }
+  // don't leave empty space at the bottom when the rows above could fill it
+  for (let used = 0, i = top; i < rows.length; i++) {
+    used += linesOf(i).length
+    if (i === rows.length - 1 && used < listH) while (top > 0 && used + linesOf(top - 1).length <= listH) used += linesOf(--top).length
+  }
   topRef.current = top
 
   // ---------------- actions
@@ -569,6 +590,9 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
         return cycleImages()
       case "p":
         return openImages()
+      case "d":
+        setDensity((n) => (n === 1 ? 3 : n - 1))
+        return setFlash(`rows: up to ${density === 1 ? 3 : density - 1} line${density === 2 ? "" : "s"}`)
       case "H":
         setShowHooks(!showHooks)
         return setFlash(showHooks ? "hooks: only slow (≥250ms) or failed" : "hooks: all")
@@ -599,6 +623,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
 
   // tree panel (plain styled lines)
   const tree: Line[] = []
+  const rowAtY: number[] = [] // tree line → row index, for clicks
   if (!maxed && !stats) {
     const tabBtn = (name: string, on: boolean): Seg => (on ? { t: ` ${name} `, fg: T.bright, bg: T.pill, b: true } : { t: ` ${name} `, fg: T.faint })
     const toolbar: Line = [{ t: " " }, tabBtn("Tree", mode === "tree"), tabBtn("Timeline", mode === "timeline"), { t: "  t", fg: T.ghost }]
@@ -612,8 +637,13 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
       const ax = sel ? axis(sel, st, maxTurn, now) : null
       tree.push([{ t: padEnd("   Name", leftW - laneW), fg: T.faint }, ...laneHeader(sel?.kind === "turn" && zoom.kind === "session" ? null : ax, laneW)])
     }
-    for (let i = top; i < Math.min(rows.length, top + listH); i++)
-      tree.push(rowLine(rows[i]!, st, leftW, { selected: i === cur, match: matches.has(rows[i]!.sp.id), now, maxTurn, mode, laneW }))
+    for (let i = top, used = 0; i < rows.length && used < listH; i++)
+      for (const l of linesOf(i)) {
+        if (used >= listH) break
+        tree.push(l)
+        rowAtY.push(i)
+        used++
+      }
     if (!rows.length) tree.push([{ t: "  no observations", fg: T.muted }])
     while (tree.length < treeH) tree.push([])
   }
@@ -623,7 +653,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   else if (flash) footer = [{ t: " " + flash, fg: T.accent }]
   else if (stats) footer = keys([["j/k", "scroll"], ["esc", "close"]])
   else if (focus === "detail" || maxed) footer = keys([["j/k", "scroll"], ["space", "page"], ["g/G", "top/end"], ["v", "preview/json"], ["p", "open images"], ["i", "image mode"], ["tab", "back to tree"]])
-  else footer = keys([["↑↓", "move"], ["⏎", "fold"], ["t", "tree/timeline"], ["e", "expand"], ["z", "zoom"], ["/", "search"], ["tab", "detail"], ["v", "json"], ["o", "expand"], ["s", "stats"], ["f", "follow"], ["esc", "back"]])
+  else footer = keys([["↑↓", "move"], ["⏎", "fold"], ["t", "tree/timeline"], ["d", "row lines"], ["e", "expand"], ["z", "zoom"], ["/", "search"], ["tab", "detail"], ["v", "json"], ["o", "expand"], ["s", "stats"], ["f", "follow"], ["esc", "back"]])
 
   const bodyY = headerH
   const treeDown = (e: MouseEvent) => {
@@ -633,8 +663,8 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
       else if (e.x < 19) setMode("timeline")
       return
     }
-    const i = top + y - 2
-    if (y >= 2 && i < rows.length) {
+    const i = rowAtY[y - 2]
+    if (y >= 2 && i != null) {
       setFocus("tree")
       if (i === cur) toggle(rows[i]!.sp)
       else setCursor(i)
