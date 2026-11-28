@@ -288,12 +288,20 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
     return () => clearInterval(t)
   }, [handle, follow])
 
+  // when the rows change underneath (live update / rebuild) but the user didn't move, stay on the same span
   const selId = useRef<string | null>(null)
+  const prevRows = useRef(rows)
+  const prevCursor = useRef(cursor)
   let cur = Math.max(0, Math.min(cursor, rows.length - 1))
-  if (selId.current && rows[cur]?.sp.id !== selId.current && cursor < 1e9) {
+  if (rows !== prevRows.current && cursor === prevCursor.current && cursor < 1e9 && selId.current && rows[cur]?.sp.id !== selId.current) {
     const i = rows.findIndex((r) => r.sp.id === selId.current)
-    if (i >= 0) cur = i
+    if (i >= 0) {
+      cur = i
+      setCursor(i)
+    }
   }
+  prevRows.current = rows
+  prevCursor.current = cursor
   selId.current = rows[cur]?.sp.id ?? null
   const sel = rows[cur]?.sp
   useEffect(() => setDetailTop(0), [sel?.id])
