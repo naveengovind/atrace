@@ -1,0 +1,55 @@
+import { fmtDur } from "./core/format"
+import type { SessionHandle } from "./core/session"
+import { Span, spanDuration } from "./core/span"
+
+export function axisFor(sp: Span, zoom: Span): [number, number] | null {
+  const anchor = zoom.kind !== "session" ? zoom : sp.turn()
+  if (!anchor) return null
+  const s = anchor.subtreeStart()
+  const e = anchor.subtreeEnd()
+  if (s == null || e == null) return null
+  return [s, Math.max(e, s + 0.001)]
+}
+
+function bar(sp: Span, axis: [number, number] | null, w: number): string {
+  if (!axis || sp.start == null) return " ".repeat(w)
+  const [a0, a1] = axis
+  const end = sp.kind === "turn" || sp.kind === "agent" ? (sp.subtreeEnd() ?? sp.start) : (sp.end ?? sp.start)
+  let s = Math.floor(((sp.start - a0) / (a1 - a0)) * w)
+  let e = Math.floor(((end - a0) / (a1 - a0)) * w + 0.999)
+  s = Math.max(0, Math.min(w - 1, s))
+  e = Math.max(s + 1, Math.min(w, e))
+  return " ".repeat(s) + "█".repeat(e - s) + " ".repeat(w - e)
+}
+
+export function dumpText(h: SessionHandle, maxDepth = 99, width = 40): string {
+  const out: string[] = []
+  const m = h.meta()
+  out.push(`# [${h.ref.agent}] ${m.title}`)
+  out.push(`# ${typeof h.ref.loc === "string" ? h.ref.loc : JSON.stringify(h.ref.loc)}`)
+  out.push(`# cwd=${m.cwd ?? ""} branch=${m.branch ?? ""} ${m.version ?? ""} ${m.model ? "model=" + m.model : ""}`)
+  for (const n of m.notes ?? []) out.push(`# note: ${n}`)
+  const rec = (sp: Span, depth: number) => {
+    if (depth > maxDepth) return
+    const d = spanDuration(sp)
+    const flags = (sp.error ? "!" : "") + (sp.open ? "…" : "")
+    let extra = ""
+    if (sp.kind === "llm") {
+      const u = sp.attrs.usage
+      extra = ` out=${u?.output ?? 0} cr=${u?.cacheRead ?? 0} [${sp.attrs.timing}]`
+    }
+    out.push(
+      `${"  ".repeat(depth)}${sp.kind.padEnd(6)} ${fmtDur(d).padStart(8)}${flags.padEnd(2)} |${bar(sp, axisFor(sp, h.root), width)}| ${sp.name.slice(0, 90)}${extra}`,
+    )
+    for (const c of sp.children) rec(c, depth + 1)
+  }
+  for (const c of h.root.children) rec(c, 0)
+  return out.join("\n")
+}
+
+export function toJson(sp: Span): any {
+  return {
+    id: sp.id, kind: sp.kind, name: sp.name, start: sp.start, end: sp.end, duration: spanDuration(sp),
+    error: sp.error, open: sp.open, attrs: sp.attrs, children: sp.children.map(toJson),
+  }
+}
