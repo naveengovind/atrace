@@ -18,6 +18,7 @@ usage:
   atrace --json <id>          print the span tree as JSON
   atrace --spec <id>          print the run as the UI shows it   (--json for the spec, --span <id> for one step, --hooks)
   atrace -a codex,claude …    limit to some agents
+  atrace --solid-bg …         paint a dark background (default: the terminal's own; or ATRACE_BG=solid)
   atrace --version            print the version
 
 agents: ${ADAPTERS.map((a) => a.id).join(", ")}`
@@ -38,6 +39,7 @@ const { values, positionals } = parseArgs({
     agent: { type: "string", short: "a" },
     help: { type: "boolean", short: "h" },
     version: { type: "boolean", short: "v" },
+    "solid-bg": { type: "boolean" },
   },
 })
 
@@ -106,5 +108,6 @@ if (values.dump || values.json) {
   process.exit(0)
 }
 
+if (values["solid-bg"] || process.env.ATRACE_BG === "solid") (await import("./ui/theme")).useSolidBackground()
 const { runApp } = await import("./ui/app")
 await runApp({ initial: target, follow: !!values.follow, only })

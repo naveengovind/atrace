@@ -16,7 +16,7 @@ import { shownAs } from "../view/tree"
 import { buildRun } from "../view/rows"
 import { isLive, LIVE_WINDOW_S, matches } from "../view/list"
 import { axis, buildRows, hasKids, laneHeader, rowLines, type TreeState, type ViewMode } from "./tree"
-import { T, TYPE } from "./theme"
+import { SOLID, T, TYPE } from "./theme"
 
 
 function stamp(ts: number): string {
@@ -649,7 +649,7 @@ function Trace({ handle, follow: follow0, onBack }: { handle: SessionHandle; fol
   }
 
   let footer: Line
-  if (typing) footer = [{ t: " search ", fg: T.bg, bg: T.accent, b: true }, { t: " " + query + "▏", fg: T.bright }, { t: "    enter to search · esc to cancel", fg: T.faint }]
+  if (typing) footer = [{ t: " search ", fg: SOLID.bg, bg: T.accent, b: true }, { t: " " + query + "▏", fg: T.bright }, { t: "    enter to search · esc to cancel", fg: T.faint }]
   else if (flash) footer = [{ t: " " + flash, fg: T.accent }]
   else if (stats) footer = keys([["j/k", "scroll"], ["esc", "close"]])
   else if (focus === "detail" || maxed) footer = keys([["j/k", "scroll"], ["space", "page"], ["g/G", "top/end"], ["v", "preview/json"], ["p", "open images"], ["i", "image mode"], ["tab", "back to tree"]])

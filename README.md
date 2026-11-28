@@ -105,7 +105,7 @@ block characters otherwise. `i` cycles auto / blocks / kitty, `p` opens the imag
 `↑↓/jk` move · `⏎/space` fold · `←→/hl` collapse/expand · `t` Tree ⇄ Timeline · `v` Preview ⇄ JSON ·
 `e`/`E` expand turn/all · `c` collapse · `z`/`x` zoom in/out · `/` search (names, inputs, outputs,
 thinking), `n`/`N` · `tab` focus detail · `o` full-screen detail · `s` stats · `f` follow live ·
-`H` all hooks · `d` row lines (turns and model calls use up to 3, 2 or 1) · `esc` back. The mouse works for clicking (rows, Tree/Timeline, sidebar) and scrolling.
+`H` all hooks · `d` row lines (turns and model calls use up to 3, 2 or 1) · `esc` back. It draws on your terminal's own background; `--solid-bg` (or `ATRACE_BG=solid`) paints its dark one instead. The mouse works for clicking (rows, Tree/Timeline, sidebar) and scrolling.
 
 ## Development
 

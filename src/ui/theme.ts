@@ -1,7 +1,16 @@
+/** Paint atrace's own dark background instead of leaving the terminal's. */
+export function useSolidBackground() {
+  T.bg = SOLID.bg
+  T.panel = SOLID.panel
+}
+
 /** Dark, neutral observability palette (zinc greys + muted type badges), in the spirit of Langfuse's trace view. */
+/** The solid background, for --solid-bg; by default the terminal's own background shows through. */
+export const SOLID = { bg: "#09090b", panel: "#0c0c0e" }
+
 export const T = {
-  bg: "#09090b",
-  panel: "#0c0c0e",
+  bg: "transparent",
+  panel: "transparent",
   card: "#111114",
   code: "#0a0a0c",
   border: "#27272a",
