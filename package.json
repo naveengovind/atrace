@@ -9,7 +9,9 @@
   "scripts": {
     "start": "bun src/cli.tsx",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build": "bun scripts/build.ts",
+    "release": "bun scripts/build.ts --release"
   },
   "dependencies": {
     "@opentui/core": "0.9.9",

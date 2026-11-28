@@ -12,6 +12,17 @@ atrace --list           list sessions           atrace -a codex,cursor   limit t
 atrace --dump <id>      span tree as text       atrace --json <id>       span tree as JSON
 ```
 
+## Install
+
+```
+brew install naveengovind/tap/atrace        # macOS (Apple Silicon / Intel) and Linux (x64 / arm64)
+bun install -g github:naveengovind/atrace    # or run from source with Bun
+```
+
+The Homebrew build is a single binary (Bun and OpenTUI's native library inside), so it needs nothing
+else installed. To read agents on another machine, install it there and run it in that machine's
+terminal (over SSH, in an Orca terminal, …): transcripts are read where they are written.
+
 ## Supported agents
 
 | agent | reads | LLM call timing | tool timing | tokens | subagents |
@@ -102,6 +113,8 @@ thinking), `n`/`N` · `tab` focus detail · `o` full-screen detail · `s` stats 
 
 ```
 bun install
+bun run build                 # this machine's standalone binary → dist/atrace
+bun install --os='*' --cpu='*' && bun run release   # every platform: dist/*.tar.gz, checksums, Formula/atrace.rb
 bun test                      # chunked-tail parsing, DOM surface, every block kind
 bun test/verify-all.ts        # parse every session on this machine, check invariants
 bun test/verify-spec.ts       # every step's spec: deterministic, plain JSON, valid, renders as text

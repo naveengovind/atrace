@@ -5,6 +5,7 @@ import { ADAPTERS, adapterFor, discoverAll } from "./adapters"
 import type { AgentId, SessionRef } from "./core/session"
 import { dumpText, specOut, toJson } from "./dump"
 import { oneLine, tildify } from "./core/format"
+import pkg from "../package.json" with { type: "json" }
 
 const HELP = `atrace — trace waterfall for coding-agent sessions
 
@@ -17,6 +18,7 @@ usage:
   atrace --json <id>          print the span tree as JSON
   atrace --spec <id>          print the run as the UI shows it   (--json for the spec, --span <id> for one step, --hooks)
   atrace -a codex,claude …    limit to some agents
+  atrace --version            print the version
 
 agents: ${ADAPTERS.map((a) => a.id).join(", ")}`
 
@@ -35,8 +37,14 @@ const { values, positionals } = parseArgs({
     depth: { type: "string" },
     agent: { type: "string", short: "a" },
     help: { type: "boolean", short: "h" },
+    version: { type: "boolean", short: "v" },
   },
 })
+
+if (values.version) {
+  console.log(pkg.version)
+  process.exit(0)
+}
 
 if (values.help) {
   console.log(HELP)
