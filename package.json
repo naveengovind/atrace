@@ -10,7 +10,7 @@
     "start": "bun src/cli.tsx",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "build:orca": "bun build src/orca/worker.ts --target node --format esm --outfile orca-plugin/dist/worker.mjs && rm -rf orca-plugin/panel/chunks orca-plugin/panel/app.js && bun build src/orca/panel/app.ts --target browser --format esm --minify --splitting --outdir orca-plugin/panel --chunk-naming 'chunks/[name]-[hash].[ext]' --entry-naming '[name].[ext]'"
+    "build:orca": "rm -rf .orca-build && bun build src/orca/worker.ts --target node --format esm --outfile .orca-build/dist/worker.mjs && bun build src/orca/panel/app.ts --target browser --format esm --minify --splitting --outdir .orca-build/panel --chunk-naming 'chunks/[name]-[hash].[ext]' --entry-naming '[name].[ext]' && mkdir -p orca-plugin/dist orca-plugin/panel && mv .orca-build/panel/chunks orca-plugin/panel/chunks.new && rm -rf orca-plugin/panel/chunks && mv orca-plugin/panel/chunks.new orca-plugin/panel/chunks && mv -f .orca-build/panel/app.js orca-plugin/panel/app.js && mv -f .orca-build/dist/worker.mjs orca-plugin/dist/worker.mjs && rm -rf .orca-build"
   },
   "dependencies": {
     "@opentui/core": "0.9.9",

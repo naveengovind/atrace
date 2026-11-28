@@ -6,7 +6,7 @@ import { Assets, callSummary, code, FULL, messageBlocks, PREVIEW, promptBlocks, 
 import { diffSize } from "./diffs"
 import { capitalize, clock, dur, eventLabel, num, plural } from "./fmt"
 import { SPEC_VERSION, type Block, type DetailSpec, type Fact, type Icon, type Section, type SectionId } from "./spec"
-import { toolTitle } from "./rows"
+import { eventTitle, toolTitle } from "./rows"
 
 export interface DetailOpts {
   now?: number | null
@@ -55,13 +55,13 @@ function titles(sp: Span): [string, string] {
   if (sp.kind === "agent") return ["Subagent", sp.name]
   if (sp.kind === "session") return ["Whole session", ""]
   if (sp.kind === "hook") return ["Hook", sp.name.replace(/^hook · /, "")]
-  return [eventLabel(sp.name.split(" · ")[0] ?? ""), ""]
+  return eventTitle(sp)
 }
 
 function facts(sp: Span, now: number | null): Fact[] {
   const f: Fact[] = []
   const d = spanDuration(sp, now)
-  if (d != null) f.push({ label: "Took", value: dur(d) || "0ms" })
+  if (d != null && sp.kind !== "event") f.push({ label: "Took", value: dur(d) || "0ms" }) // an event is an instant
   const turn = sp.turn()
   if (turn && sp !== turn && sp.start != null && turn.start != null) f.push({ label: "Started", value: `${dur(sp.start - turn.start) || "0ms"} into turn ${turn.attrs.index}` })
   else if (sp.start != null) f.push({ label: "Started", value: clock(sp.start) })

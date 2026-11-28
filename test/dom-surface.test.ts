@@ -78,3 +78,11 @@ test("real detail specs from every agent render", async () => {
   }
   expect(n).toBeGreaterThan(100)
 })
+
+test("markdown list items keep their wrapped continuation lines", () => {
+  const el = render.markdown("- If the variable is set, use it. Orca exports this\n  for managed sessions.\n- Otherwise, use orca.")
+  const items = el.querySelectorAll("li")
+  expect(items.length).toBe(2)
+  expect(items[0]!.textContent).toBe("If the variable is set, use it. Orca exports this for managed sessions.")
+  expect(el.querySelectorAll("p").length).toBe(0)
+})

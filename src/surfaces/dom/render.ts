@@ -89,7 +89,12 @@ export function markdown(src: string): El {
       i++
     } else if (/^\s*([-*+]|\d+\.)\s+/.test(line)) {
       const list = h(/^\s*\d+\./.test(line) ? "ol" : "ul", {})
-      while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i]!)) list.append(h("li", {}, ...inline(lines[i++]!.replace(/^\s*([-*+]|\d+\.)\s+/, ""))))
+      while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i]!)) {
+        let item = lines[i++]!.replace(/^\s*([-*+]|\d+\.)\s+/, "")
+        // a wrapped item continues on indented lines that aren't items themselves
+        while (i < lines.length && /^\s{2,}\S/.test(lines[i]!) && !/^\s*([-*+]|\d+\.)\s+/.test(lines[i]!)) item += " " + lines[i++]!.trim()
+        list.append(h("li", {}, ...inline(item)))
+      }
       root.append(list)
     } else if (/^\s*>/.test(line)) {
       const q: string[] = []
@@ -250,7 +255,7 @@ export function renderRow(r: RowSpec, L: RowLayout): El {
     body = h("span", { class: "act" }, h("b", {}, r.label), r.tag ? h("span", { class: "sub-tag" }, r.tag) : null, r.detail ? h("span", { class: "act-label" }, r.detail) : null,
       r.diff ? h("span", { class: "diffstat" }, h("span", { class: "add" }, `+${r.diff.add}`), h("span", { class: "del" }, `−${r.diff.del}`)) : null)
   else if (r.style === "quiet") body = h("span", { class: "act quiet" }, r.label)
-  else body = h("span", { class: "event-text" }, h("span", { class: "quiet" }, `${r.label}:`), " ", r.detail ?? "")
+  else body = h("span", { class: "event-text" }, h("span", { class: "quiet" }, r.detail ? `${r.label}:` : r.label), r.detail ? ` ${r.detail}` : "")
   const mark = r.status ? h("span", { class: `mark ${r.status.kind === "failed" ? "bad" : "running"}`, title: r.status.kind === "failed" ? "Failed" : "Still running" }, r.status.text) : null
   const el = h("div", { ...common, class: `step ${r.kind} ${L.selected ? "sel" : ""} ${failed ? "bad" : ""} ${L.grouped ? "grouped" : ""}`, style: pad },
     caret, icon(r.icon, `k-${r.icon}`), body, mark, L.lane, h("span", { class: "t-dur" }, r.durText))

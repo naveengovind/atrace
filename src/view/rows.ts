@@ -46,6 +46,27 @@ export function toolTitle(sp: Span): [string, string] {
   return [name, label]
 }
 
+/** What a context message the agent (not the person) added actually is. */
+function injected(text: string): [string, string] {
+  const t = text.trim()
+  const skill = t.match(/^Base directory for this skill:\s*(\S+)/)
+  if (skill) return ["Skill loaded", skill[1]!.split("/").filter(Boolean).pop() ?? ""]
+  const cmd = t.match(/^#\s+(\/[\w:-]+)/)
+  if (cmd) return ["Command instructions", cmd[1]!]
+  const img = t.match(/^\[Image(?: #\d+)?:\s*source:\s*([^\]\n]+)\]/)
+  if (img) return ["Image attached", img[1]!.split("/").pop() ?? ""]
+  const tag = t.match(/^<(environment_context|codex_internal_context|user_instructions|system-reminder|permissions instructions)\b[^>]*>/)
+  if (tag) return [tag[1] === "environment_context" ? "Environment details" : tag[1] === "user_instructions" ? "Your instructions" : "Context added by the agent", tag[1] === "codex_internal_context" ? (t.match(/source="([^"]+)"/)?.[1]?.replace(/_/g, " ") ?? "") : ""]
+  return ["Added by the agent", oneLine(t, 120)]
+}
+
+/** An event's label and detail: who said it, and the gist. */
+export function eventTitle(sp: Span): [string, string] {
+  const [raw, ...rest] = sp.name.split(" · ")
+  if (raw === "injected") return injected(String(sp.attrs.text ?? rest.join(" · ")))
+  return [eventLabel(raw ?? ""), rest.join(" · ")]
+}
+
 const isContainer = (sp: Span) => sp.kind === "turn" || sp.kind === "agent" || sp.kind === "session"
 
 export function buildRow(sp: Span, o: RowOpts): RowSpec {
@@ -54,7 +75,7 @@ export function buildRow(sp: Span, o: RowOpts): RowSpec {
   const d = spanDuration(sp, o.now ?? null)
   const r: RowSpec = {
     id: sp.id, kind: sp.kind, icon: "event", style: "event", label: "",
-    kids: kidsOf(sp, o).length, start, end, dur: d, durText: dur(d),
+    kids: kidsOf(sp, o).length, start, end, dur: d, durText: sp.kind === "event" ? "" : dur(d), // an event is an instant
   }
   if (sp.open) r.status = { kind: "running", text: "running" }
   else if (sp.error) {
@@ -92,8 +113,9 @@ export function buildRow(sp: Span, o: RowOpts): RowSpec {
     else Object.assign(r, { icon: "session", style: "session", label: sp.name })
   } else if (sp.kind === "hook") Object.assign(r, { icon: "hook", style: "quiet", label: sp.name.replace(/^hook · /, "Hook: ") })
   else {
-    const [raw, ...rest] = sp.name.split(" · ")
-    Object.assign(r, { icon: /^(human|user|message)/.test(raw ?? "") ? "user" : "event", style: "event", label: eventLabel(raw ?? ""), ...(rest.length ? { detail: rest.join(" · ") } : {}) })
+    const raw = sp.name.split(" · ")[0] ?? ""
+    const [label, detail] = eventTitle(sp)
+    Object.assign(r, { icon: /^(human|user|message)/.test(raw) ? "user" : "event", style: "event", label, ...(detail ? { detail } : {}) })
   }
   return r
 }

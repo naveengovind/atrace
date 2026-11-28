@@ -3715,6 +3715,28 @@ function toolTitle(sp) {
   }
   return [name, label];
 }
+function injected(text) {
+  const t = text.trim();
+  const skill = t.match(/^Base directory for this skill:\s*(\S+)/);
+  if (skill)
+    return ["Skill loaded", skill[1].split("/").filter(Boolean).pop() ?? ""];
+  const cmd = t.match(/^#\s+(\/[\w:-]+)/);
+  if (cmd)
+    return ["Command instructions", cmd[1]];
+  const img = t.match(/^\[Image(?: #\d+)?:\s*source:\s*([^\]\n]+)\]/);
+  if (img)
+    return ["Image attached", img[1].split("/").pop() ?? ""];
+  const tag = t.match(/^<(environment_context|codex_internal_context|user_instructions|system-reminder|permissions instructions)\b[^>]*>/);
+  if (tag)
+    return [tag[1] === "environment_context" ? "Environment details" : tag[1] === "user_instructions" ? "Your instructions" : "Context added by the agent", tag[1] === "codex_internal_context" ? t.match(/source="([^"]+)"/)?.[1]?.replace(/_/g, " ") ?? "" : ""];
+  return ["Added by the agent", oneLine2(t, 120)];
+}
+function eventTitle(sp) {
+  const [raw, ...rest] = sp.name.split(" · ");
+  if (raw === "injected")
+    return injected(String(sp.attrs.text ?? rest.join(" · ")));
+  return [eventLabel(raw ?? ""), rest.join(" · ")];
+}
 var isContainer = (sp) => sp.kind === "turn" || sp.kind === "agent" || sp.kind === "session";
 function buildRow(sp, o) {
   const start = isContainer(sp) ? sp.subtreeStart() : sp.start;
@@ -3730,7 +3752,7 @@ function buildRow(sp, o) {
     start,
     end,
     dur: d,
-    durText: dur(d)
+    durText: sp.kind === "event" ? "" : dur(d)
   };
   if (sp.open)
     r.status = { kind: "running", text: "running" };
@@ -3779,8 +3801,9 @@ function buildRow(sp, o) {
   } else if (sp.kind === "hook")
     Object.assign(r, { icon: "hook", style: "quiet", label: sp.name.replace(/^hook · /, "Hook: ") });
   else {
-    const [raw, ...rest] = sp.name.split(" · ");
-    Object.assign(r, { icon: /^(human|user|message)/.test(raw ?? "") ? "user" : "event", style: "event", label: eventLabel(raw ?? ""), ...rest.length ? { detail: rest.join(" · ") } : {} });
+    const raw = sp.name.split(" · ")[0] ?? "";
+    const [label, detail] = eventTitle(sp);
+    Object.assign(r, { icon: /^(human|user|message)/.test(raw) ? "user" : "event", style: "event", label, ...detail ? { detail } : {} });
   }
   return r;
 }
@@ -3862,12 +3885,12 @@ function titles(sp) {
     return ["Whole session", ""];
   if (sp.kind === "hook")
     return ["Hook", sp.name.replace(/^hook · /, "")];
-  return [eventLabel(sp.name.split(" · ")[0] ?? ""), ""];
+  return eventTitle(sp);
 }
 function facts(sp, now) {
   const f = [];
   const d = spanDuration(sp, now);
-  if (d != null)
+  if (d != null && sp.kind !== "event")
     f.push({ label: "Took", value: dur(d) || "0ms" });
   const turn = sp.turn();
   if (turn && sp !== turn && sp.start != null && turn.start != null)
