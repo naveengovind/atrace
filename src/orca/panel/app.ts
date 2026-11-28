@@ -231,43 +231,43 @@ function followNote(text: string) {
   else renderHeader()
 }
 
+/** Session ids Orca reported per pane (agent.status.changed), for agents agents.list doesn't name yet. */
+const paneSessions: Record<string, string> = {}
+let following = false
+
+/** Show the agent in the tab you're focused on (or, without one, the focused workspace's active agent). */
 async function followTick() {
-  if (!S.follow) return
-  let agents: any[] = []
+  if (!S.follow || following || document.visibilityState !== "visible") return
+  following = true
   try {
-    agents = (await orca.host.call("agents.list", {}))?.agents ?? []
+    const r = await req("follow.resolve", { pinned: S.pinned, paneSessions }, 30000)
+    if (r?.session) {
+      S.followNote = ""
+      const same = S.session && S.session.agent === r.session.agent && S.session.id === r.session.id
+      if (!same || S.view !== "run") await openSession(r.session.agent, r.session.id)
+      else renderHeader()
+    } else if (r?.note) followNote(r.note)
+    else if (S.followNote) followNote("")
   } catch (e: any) {
-    followNote(e?.code === "capability_denied" || e?.code === "not_permitted" ? "Orca hasn't granted this plugin access to agents." : `Couldn't read agents: ${e?.message ?? e}`)
-    return
+    followNote(`Couldn't tell which agent you're on: ${e?.message ?? e}`)
+  } finally {
+    following = false
   }
-  S.wsAgents = agents.filter((a) => a.sessionId)
-  const pick = pickFollow(S.wsAgents, S.pinned)
-  if (!pick) {
-    followNote(agents.length ? "The agents in this workspace haven't reported a session yet." : "No agents are running in the focused workspace. Start one there and this panel will switch to it.")
-    return
-  }
-  let ref = S.sessions.find((s) => s.id === pick.sessionId)
-  if (!ref) {
-    await loadSessions(true)
-    ref = S.sessions.find((s) => s.id === pick.sessionId)
-  }
-  if (!ref) {
-    followNote(`${pick.title ?? pick.agent ?? "This agent"} hasn't written a transcript atrace can read yet.`)
-    return
-  }
-  S.followNote = ""
-  if (!S.session || S.session.id !== ref.id || S.view !== "run") await openSession(ref.agent, ref.id)
-  else renderHeader()
 }
 
 function setupFollow() {
-  S.followAvailable = !!orca.host?.has?.("agents.list")
+  S.followAvailable = !!orca.host?.has?.("workspace.readContext")
   if (!S.followAvailable) return
   orca.on("workspace.changed", () => {
     S.pinned = null
     void followTick()
   })
-  orca.on("agent.status.changed", () => void followTick())
+  orca.on("agent.status.changed", (p: any) => {
+    if (p?.paneKey && p?.sessionId) paneSessions[p.paneKey] = p.sessionId
+    void followTick()
+  })
+  // switching tabs inside a workspace fires no event: check the focused tab every couple of seconds
+  setInterval(() => void followTick(), 2000)
 }
 
 // ---------------------------------------------------------------- tree flattening
@@ -626,7 +626,7 @@ void (async () => {
     const st = await req("ui.state.get")
     S.follow = !!st?.follow && S.followAvailable
     if (S.follow) await followTick()
-    if (S.view === "list" && st?.session && S.sessions.some((s) => s.agent === st.session.agent && s.id === st.session.id)) {
+    if (S.view === "list" && st?.session && (st.session.agent === "remote" || S.sessions.some((s) => s.agent === st.session.agent && s.id === st.session.id))) {
       await openSession(st.session.agent, st.session.id, st.selected)
       // narrow panels reopen on the step you were reading
       if (st.detail && S.session && S.selected) (S.showDetailNarrow = true), renderRun()

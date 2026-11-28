@@ -205,7 +205,8 @@ function container(sp: Span, cx: Ctx): Section[] {
     ...[...g.byTool].sort((a, b) => b[1].total - a[1].total).slice(0, 9)
       .map(([name, t]) => ({ label: name, count: t.n, value: t.total, display: dur(t.total) || "0ms", icon: CAT_ICON[toolCategory(name)] ?? "other", ...(t.err ? { failed: t.err } : {}) })),
   ].filter((r) => r.count)
-  if (bars.length) out.push(sec("breakdown", "Where the time went", [{ k: "bars", note: `Summed time per kind of work. Calls can overlap, so this can exceed the wall time of ${dur(wall) || "—"}.`, rows: bars }]))
+  // no recorded timing (some agents, remote conversations): bars of zeros say nothing
+  if (bars.length && bars.some((b) => b.value > 0)) out.push(sec("breakdown", "Where the time went", [{ k: "bars", note: `Summed time per kind of work. Calls can overlap, so this can exceed the wall time of ${dur(wall) || "—"}.`, rows: bars }]))
 
   const m = sp.attrs.agentMeta ?? {}
   const rows: Fact[] = []

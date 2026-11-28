@@ -11,6 +11,7 @@ import { buildDetail } from "../view/detail"
 import { buildRow, buildRun } from "../view/rows"
 import { SPEC_VERSION, type Block, type DetailSpec, type RowSpec, type RunSpec } from "../view/spec"
 import { kidsOf, pathTo, shownAs, type TreeOpts } from "../view/tree"
+import { remoteHandle, type RemoteConversation } from "./remote"
 
 export const MAX_ANSWER = 900_000 // stay under Orca's 1 MiB answer cap
 const IMAGE_CHUNK = 700_000
@@ -61,9 +62,28 @@ function index(o: Open) {
   for (const sp of o.h.root.walk()) o.byId.set(sp.id, sp)
 }
 
+/** A remote agent's conversation, fetched by the worker through Orca; returns true when it changed. */
+export function setRemote(id: string, c: RemoteConversation): boolean {
+  const key = `remote:${id}`
+  const o = open.get(key)
+  if (o) {
+    const changed = (o.h as any).update(c)
+    if (changed) (o.version++, index(o))
+    return changed
+  }
+  const h = remoteHandle(id, c)
+  const n: Open = { ref: h.ref, h, version: 1, byId: new Map(), images: new Map(), lastWrite: h.lastWrite() }
+  index(n)
+  open.set(key, n)
+  while (open.size > MAX_OPEN) open.delete(open.keys().next().value!)
+  return true
+}
+export const hasRemote = (id: string) => open.has(`remote:${id}`)
+
 function get(agent: AgentId, id: string): Open {
   const key = `${agent}:${id}`
   let o = open.get(key)
+  if (!o && (agent as string) === "remote") throw Object.assign(new Error("remote conversation not loaded"), { code: "remote_not_loaded" })
   if (!o) {
     let ref = sessions().find((r) => r.agent === agent && r.id === id)
     if (!ref) ref = sessions(true).find((r) => r.agent === agent && r.id === id)
@@ -102,7 +122,9 @@ export function listSessions(input: { refresh?: boolean } = {}) {
 
 export function openTrace(input: { agent: AgentId; id: string; hooks?: boolean }): { v: number; version: number; session: { agent: AgentId; id: string }; run: RunSpec; maxTurn: number; lastWrite: number } {
   const o = get(input.agent, input.id)
-  const a = ADAPTERS.find((x) => x.id === o.ref.agent)!
+  const remote = (o.h as any).describe?.() as { agent: string; host: string } | undefined
+  const kind = remote ? ADAPTERS.find((x) => x.id === ORCA_AGENT[remote.agent]) : undefined
+  const a = ADAPTERS.find((x) => x.id === o.ref.agent) ?? { id: "remote", label: `${kind?.label ?? remote?.agent ?? "Agent"} on ${remote?.host ?? "another machine"}`, color: kind?.color ?? "#8c8c96" }
   const run = buildRun(o.h.root, o.h.meta(), { id: a.id, label: a.label, color: a.color }, tree(input.hooks))
   let maxTurn = 0.001
   for (const t of run.turns) if (t.dur != null) maxTurn = Math.max(maxTurn, t.dur)
@@ -200,4 +222,56 @@ export function poll(input: { agent: AgentId; id: string }) {
     }
   }
   return { v: SPEC_VERSION, version: o.version, changed, lastWrite: lw, live: Date.now() / 1000 - lw < 120 }
+}
+
+/** Orca's agent ids → atrace adapters. */
+const ORCA_AGENT: Record<string, AgentId> = {
+  claude: "claude", codex: "codex", opencode: "opencode", opencode2: "opencode", cursor: "cursor",
+  antigravity: "antigravity", gemini: "gemini", pi: "pi", droid: "droid", goose: "goose",
+}
+
+const samePath = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "")
+
+/**
+ * The transcript for an agent Orca reports: by its session id when known, else that agent's newest
+ * session in the workspace folder (an agent that hasn't reported its session to Orca yet).
+ */
+export function locate(input: { agent?: string | null; sessionId?: string | null; cwd?: string | null; lastText?: string | null }): { agent: AgentId; id: string; how: "session" | "folder" } | null {
+  const kind = input.agent ? ORCA_AGENT[input.agent] : undefined
+  if (input.agent && !kind) return null // an agent atrace has no reader for
+  // by the reported session id: the cached listing first (cheap), then one rescan for a brand-new session
+  if (input.sessionId)
+    for (const force of [false, true]) {
+      const r = sessions(force).find((s) => s.id === input.sessionId && (!kind || s.agent === kind))
+      if (r) return { agent: r.agent, id: r.id, how: "session" }
+    }
+  // else (or a forked id atrace doesn't list): that agent's sessions in the workspace folder
+  if (input.cwd) {
+    const inFolder = sessions(!input.sessionId).filter((s) => (!kind || s.agent === kind) && s.cwd && samePath(s.cwd, input.cwd!))
+    if (inFolder.length) {
+      const r = (input.lastText && byLastText(inFolder.slice(0, 6), input.lastText)) || inFolder[0]!
+      return { agent: r.agent, id: r.id, how: "folder" }
+    }
+  }
+  return null
+}
+
+/** Several sessions of one agent in one folder: the one whose last reply matches what Orca last saw. */
+function byLastText(cands: SessionRef[], lastText: string): SessionRef | undefined {
+  const norm = (t: string) => t.replace(/\s+/g, " ").trim().slice(0, 120)
+  const want = norm(lastText)
+  if (want.length < 12) return undefined
+  for (const r of cands) {
+    try {
+      const h = adapterFor(r.agent).open(r)
+      h.poll()
+      let last = ""
+      for (const sp of h.root.walk()) if (sp.kind === "llm") {
+        const t = (sp.attrs.text ?? []).filter(Boolean).join("\n\n")
+        if (t) last = t
+      }
+      if (last && (norm(last) === want || norm(last).startsWith(want.slice(0, 60)))) return r
+    } catch {}
+  }
+  return undefined
 }

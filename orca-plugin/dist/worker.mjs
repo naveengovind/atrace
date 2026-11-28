@@ -4063,7 +4063,7 @@ function container(sp, cx) {
     { label: "Model", count: g.llm, value: g.llmTime, display: dur(g.llmTime), icon: "model" },
     ...[...g.byTool].sort((a, b) => b[1].total - a[1].total).slice(0, 9).map(([name, t]) => ({ label: name, count: t.n, value: t.total, display: dur(t.total) || "0ms", icon: CAT_ICON2[toolCategory(name)] ?? "other", ...t.err ? { failed: t.err } : {} }))
   ].filter((r) => r.count);
-  if (bars.length)
+  if (bars.length && bars.some((b) => b.value > 0))
     out.push(sec("breakdown", "Where the time went", [{ k: "bars", note: `Summed time per kind of work. Calls can overlap, so this can exceed the wall time of ${dur(wall) || "—"}.`, rows: bars }]));
   const m = sp.attrs.agentMeta ?? {};
   const rows = [];
@@ -4126,6 +4126,57 @@ function rawJson(sp, now, full) {
   }, null, 2);
 }
 
+// src/orca/remote.ts
+function remoteHandle(id, c) {
+  let data = c;
+  let root = build8(id, data);
+  const handle = {
+    ref: { agent: "remote", id, title: c.title, cwd: "", updated: Date.now() / 1000, size: 0, loc: null },
+    get root() {
+      return root;
+    },
+    meta() {
+      return {
+        title: data.title || `${data.agent} on ${data.hostName}`,
+        notes: [
+          `Runs on ${data.hostName}: Orca shares ${data.limited ? "this agent's newest 100 messages" : "this agent's messages"} and the names of the tools it ran, but not tool inputs, outputs or timing`
+        ]
+      };
+    },
+    poll: () => false,
+    describe: () => ({ agent: data.agent, host: data.hostName }),
+    lastWrite: () => data.state === "working" ? Date.now() / 1000 : 0,
+    update(next) {
+      const changed = JSON.stringify(next.entries) !== JSON.stringify(data.entries) || next.state !== data.state;
+      data = next;
+      if (changed)
+        root = build8(id, data);
+      return changed;
+    }
+  };
+  return handle;
+}
+function build8(id, c) {
+  const b = new TraceBuilder(`session:${id}`, c.title || c.agent);
+  let n = 0;
+  if (c.limited)
+    b.note(null, "note", "Older messages aren't shown: Orca shares the newest 100.");
+  for (const e of c.entries) {
+    if (e.role === "user")
+      b.prompt(null, e.text || "(prompt)", { forceNewTurn: true, id: `${id}:u${n++}` });
+    else if (e.role === "assistant") {
+      const llmId = `${id}:a${n++}`;
+      b.llm(llmId, null, { text: e.text || undefined, model: c.agent });
+      for (const [i, t] of (e.tools ?? []).entries()) {
+        const tid = `${llmId}:t${i}`;
+        b.toolCall(tid, null, t.name, {}, { llmId });
+        b.toolResult(tid, null, { output: "" });
+      }
+    }
+  }
+  return b.root;
+}
+
 // src/orca/service.ts
 var MAX_ANSWER = 900000;
 var IMAGE_CHUNK = 700000;
@@ -4153,9 +4204,29 @@ function index(o) {
   for (const sp of o.h.root.walk())
     o.byId.set(sp.id, sp);
 }
+function setRemote(id, c) {
+  const key = `remote:${id}`;
+  const o = open.get(key);
+  if (o) {
+    const changed = o.h.update(c);
+    if (changed)
+      o.version++, index(o);
+    return changed;
+  }
+  const h = remoteHandle(id, c);
+  const n = { ref: h.ref, h, version: 1, byId: new Map, images: new Map, lastWrite: h.lastWrite() };
+  index(n);
+  open.set(key, n);
+  while (open.size > MAX_OPEN)
+    open.delete(open.keys().next().value);
+  return true;
+}
+var hasRemote = (id) => open.has(`remote:${id}`);
 function get(agent, id) {
   const key = `${agent}:${id}`;
   let o = open.get(key);
+  if (!o && agent === "remote")
+    throw Object.assign(new Error("remote conversation not loaded"), { code: "remote_not_loaded" });
   if (!o) {
     let ref = sessions().find((r) => r.agent === agent && r.id === id);
     if (!ref)
@@ -4192,7 +4263,9 @@ function listSessions(input = {}) {
 }
 function openTrace(input) {
   const o = get(input.agent, input.id);
-  const a = ADAPTERS.find((x) => x.id === o.ref.agent);
+  const remote = o.h.describe?.();
+  const kind = remote ? ADAPTERS.find((x) => x.id === ORCA_AGENT[remote.agent]) : undefined;
+  const a = ADAPTERS.find((x) => x.id === o.ref.agent) ?? { id: "remote", label: `${kind?.label ?? remote?.agent ?? "Agent"} on ${remote?.host ?? "another machine"}`, color: kind?.color ?? "#8c8c96" };
   const run = buildRun(o.h.root, o.h.meta(), { id: a.id, label: a.label, color: a.color }, tree(input.hooks));
   let maxTurn = 0.001;
   for (const t of run.turns)
@@ -4294,9 +4367,105 @@ function poll(input) {
   }
   return { v: SPEC_VERSION, version: o.version, changed, lastWrite: lw, live: Date.now() / 1000 - lw < 120 };
 }
+var ORCA_AGENT = {
+  claude: "claude",
+  codex: "codex",
+  opencode: "opencode",
+  opencode2: "opencode",
+  cursor: "cursor",
+  antigravity: "antigravity",
+  gemini: "gemini",
+  pi: "pi",
+  droid: "droid",
+  goose: "goose"
+};
+var samePath = (a, b) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
+function locate(input) {
+  const kind = input.agent ? ORCA_AGENT[input.agent] : undefined;
+  if (input.agent && !kind)
+    return null;
+  if (input.sessionId)
+    for (const force of [false, true]) {
+      const r = sessions(force).find((s) => s.id === input.sessionId && (!kind || s.agent === kind));
+      if (r)
+        return { agent: r.agent, id: r.id, how: "session" };
+    }
+  if (input.cwd) {
+    const inFolder = sessions(!input.sessionId).filter((s) => (!kind || s.agent === kind) && s.cwd && samePath(s.cwd, input.cwd));
+    if (inFolder.length) {
+      const r = input.lastText && byLastText(inFolder.slice(0, 6), input.lastText) || inFolder[0];
+      return { agent: r.agent, id: r.id, how: "folder" };
+    }
+  }
+  return null;
+}
+function byLastText(cands, lastText) {
+  const norm = (t) => t.replace(/\s+/g, " ").trim().slice(0, 120);
+  const want = norm(lastText);
+  if (want.length < 12)
+    return;
+  for (const r of cands) {
+    try {
+      const h = adapterFor(r.agent).open(r);
+      h.poll();
+      let last = "";
+      for (const sp of h.root.walk())
+        if (sp.kind === "llm") {
+          const t = (sp.attrs.text ?? []).filter(Boolean).join(`
+
+`);
+          if (t)
+            last = t;
+        }
+      if (last && (norm(last) === want || norm(last).startsWith(want.slice(0, 60))))
+        return r;
+    } catch {}
+  }
+  return;
+}
+
+// src/orca/panel/follow.ts
+function pickFollow(agents, pinned) {
+  const withSession = agents.filter((a) => a.sessionId);
+  const rank = (a) => (a.state === "working" ? 2000000000000000 : 0) + (a.stateStartedAt ?? 0);
+  return (pinned ? withSession.find((a) => a.sessionId === pinned) : undefined) ?? [...withSession].sort((a, b) => rank(b) - rank(a))[0];
+}
+
+// src/orca/focus.ts
+function activePane(layout) {
+  const groups = [];
+  const walk = (n) => {
+    if (!n || typeof n !== "object")
+      return;
+    if (n.type === "group")
+      groups.push(n);
+    for (const v of Object.values(n))
+      if (v && typeof v === "object")
+        walk(v);
+  };
+  walk(layout.root);
+  const g = groups.find((x) => x.active === true || x.focused === true) ?? groups[0];
+  const tab = g?.tabs?.find((t) => t.tabId === g.activeTabId);
+  if (!tab)
+    return null;
+  const leafId = tab.activeLeafId;
+  let title = null;
+  const find = (n) => {
+    if (!n || typeof n !== "object")
+      return;
+    if (n.leafId === leafId && n.type === "terminal")
+      title = n.title ?? null;
+    for (const v of Object.values(n))
+      if (v && typeof v === "object")
+        find(v);
+  };
+  find(tab.panes);
+  return { tabId: tab.tabId, leafId, paneKey: `${tab.tabId}:${leafId}`, title };
+}
 
 // src/orca/worker.ts
-import { mkdirSync, readFileSync as readFileSync9, writeFileSync } from "node:fs";
+import { existsSync as existsSync12, mkdirSync, readFileSync as readFileSync9, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
 import { homedir as homedir11 } from "node:os";
 import { join as join10 } from "node:path";
 var STATE_DIR = join10(homedir11(), ".config", "atrace");
@@ -4328,20 +4497,154 @@ function guard(fn) {
     }
   };
 }
+var ORCA_BIN = process.env.ORCA_CLI_COMMAND || ["/Applications/Orca.app/Contents/Resources/bin/orca", "/usr/local/bin/orca", "/opt/homebrew/bin/orca", `${process.env.HOME}/.local/bin/orca`].find((p) => existsSync12(p)) || "orca";
+function orcaCli(args, timeoutMs = 8000) {
+  return new Promise((resolve, reject) => execFile(ORCA_BIN, [...args, "--json"], { timeout: timeoutMs, maxBuffer: 16 << 20 }, (err, stdout) => {
+    let d;
+    try {
+      d = JSON.parse(stdout);
+    } catch {
+      return reject(err ?? new Error("orca CLI gave no JSON"));
+    }
+    if (!d.ok)
+      return reject(Object.assign(new Error(d.error?.message ?? "orca CLI failed"), { code: d.error?.code }));
+    resolve(d.result);
+  }));
+}
+function hostArgs(hostId) {
+  if (hostId === "local")
+    return [];
+  if (hostId.startsWith("runtime:"))
+    return ["--environment", hostId.slice("runtime:".length)];
+  return null;
+}
+var remoteId = (hostId, orcaSessionId) => `${hostId}|${orcaSessionId}`;
+var hostOf = new Map;
+async function hostFor(workspaceId) {
+  const hit = hostOf.get(workspaceId);
+  if (hit)
+    return hit;
+  const path = workspaceId.split("::").pop();
+  const local = await orcaCli(["terminal", "list", "--include-visual-layouts"]).catch(() => null);
+  let found = (local?.visualLayouts ?? []).some((l) => l.worktreeId === workspaceId) ? "local" : "";
+  if (!found) {
+    const hosts = (await orcaCli(["host", "list"]).catch(() => null))?.hosts ?? [];
+    const envs = hosts.filter((h) => h.kind === "environment");
+    const lists = await Promise.all(envs.map((h) => orcaCli(["worktree", "list", "--environment", h.id], 1e4).then((r) => ({ h, ws: r?.worktrees ?? [] })).catch(() => ({ h, ws: [] }))));
+    const m = lists.find(({ ws }) => ws.some((w) => w.id === workspaceId || path && w.path === path && w.id.split("::")[0] === workspaceId.split("::")[0]));
+    found = m ? `runtime:${m.h.id}` : "";
+  }
+  if (!found) {
+    found = path && existsSync12(path) ? "local" : "unreachable";
+  }
+  hostOf.set(workspaceId, found);
+  return found;
+}
+var agentCache = null;
+async function agentsOn(hostId) {
+  const args = hostArgs(hostId);
+  if (!args)
+    return [];
+  if (agentCache && agentCache.key === hostId && Date.now() - agentCache.at < 2000)
+    return agentCache.agents;
+  const r = await orcaCli(["agent", "list", ...args]);
+  agentCache = { key: hostId, at: Date.now(), agents: r?.agents ?? [] };
+  return agentCache.agents;
+}
+async function focusedAgent(hostId, workspaceId, path) {
+  const args = hostArgs(hostId);
+  if (!args)
+    return { pane: null, agent: null };
+  const r = await orcaCli(["terminal", "list", "--include-visual-layouts", ...args]);
+  const layout = (r?.visualLayouts ?? []).find((l) => l.worktreeId === workspaceId || path && l.worktreePath === path);
+  const pane = layout ? activePane(layout) : null;
+  if (!pane)
+    return { pane: null, agent: null };
+  const a = (await agentsOn(hostId)).find((x) => x.paneKey === pane.paneKey);
+  return { pane, agent: a ? { agent: a.agent, title: a.title ?? pane.title, state: a.state, orcaSessionId: a.orcaSessionId, lastAssistantMessage: a.lastAssistantMessage ?? null } : null };
+}
+var hostNames = null;
+async function hostName(hostId) {
+  if (!hostNames || Date.now() - hostNames.at > 60000) {
+    const r = await orcaCli(["host", "list"]).catch(() => null);
+    const names = new Map;
+    for (const h of r?.hosts ?? [])
+      names.set(h.kind === "environment" ? `runtime:${h.id}` : h.kind === "ssh" ? `ssh:${h.id}` : "local", h.name);
+    hostNames = { at: Date.now(), names };
+  }
+  return hostNames.names.get(hostId) ?? hostId;
+}
+async function fetchRemote(id) {
+  const [hostId, orcaSessionId] = id.split("|");
+  const args = hostArgs(hostId);
+  if (!args)
+    throw Object.assign(new Error("Orca's CLI can't reach that machine"), { code: "unreachable" });
+  const r = await orcaCli(["agent", "read", orcaSessionId, "--limit", "100", ...args], 20000);
+  const listed = (await agentsOn(hostId).catch(() => [])).find((a) => a.orcaSessionId === orcaSessionId);
+  return {
+    hostId,
+    hostName: await hostName(hostId),
+    orcaSessionId,
+    agent: r?.agent ?? listed?.agent ?? "agent",
+    title: listed?.title ?? listed?.workspace ?? "",
+    state: r?.state ?? listed?.state,
+    limited: !!r?.limited,
+    entries: r?.entries ?? []
+  };
+}
 function activate(orca) {
   orca.panels.handle("sessions.list", guard(listSessions));
-  orca.panels.handle("trace.open", guard(openTrace));
-  orca.panels.handle("trace.children", guard(children));
-  orca.panels.handle("trace.detail", guard(detail));
-  orca.panels.handle("trace.image", guard(image));
-  orca.panels.handle("trace.reveal", guard(reveal));
-  orca.panels.handle("trace.poll", guard(poll));
+  const withRemote = (fn, refresh = false) => async (input) => {
+    if (input?.agent === "remote" && (refresh || !hasRemote(input.id))) {
+      const changed = setRemote(input.id, await fetchRemote(input.id));
+      if (fn === poll)
+        return guard(() => ({ ...poll(input), changed }))(input);
+    }
+    return guard(fn)(input);
+  };
+  orca.panels.handle("trace.open", withRemote(openTrace, true));
+  orca.panels.handle("trace.children", withRemote(children));
+  orca.panels.handle("trace.detail", withRemote(detail));
+  orca.panels.handle("trace.image", withRemote(image));
+  orca.panels.handle("trace.reveal", withRemote(reveal));
+  orca.panels.handle("trace.poll", withRemote(poll, true));
   orca.panels.handle("ui.state.get", guard(getState));
   orca.panels.handle("ui.state.set", guard(setState));
-  orca.panels.handle("follow.candidates", async () => {
-    const r = await orca.host.call("agents.list", {});
-    const known = new Set(listSessions().sessions.map((s) => s.id));
-    return JSON.parse(JSON.stringify((r?.agents ?? []).map((a) => ({ title: a.title, agent: a.agent, state: a.state, sessionId: a.sessionId ?? null, readable: !!a.sessionId && known.has(a.sessionId) }))));
+  orca.panels.handle("follow.resolve", async (input) => {
+    const out = (o) => JSON.parse(JSON.stringify(o));
+    const ctx = input?.workspaceId ? { workspaceId: String(input.workspaceId), displayName: String(input.workspaceId).split("/").pop() } : await orca.host.call("workspace.readContext", {}).catch(() => null);
+    if (!ctx?.workspaceId)
+      return out({ note: "No workspace is focused in Orca." });
+    const path = ctx.workspaceId.includes("::") ? ctx.workspaceId.split("::").pop() : null;
+    const hostId = await hostFor(ctx.workspaceId);
+    const base = { workspace: ctx.displayName ?? null, hostId };
+    const focused = await focusedAgent(hostId, ctx.workspaceId, path).catch((e) => ({ error: String(e?.message ?? e) }));
+    if ("error" in focused)
+      orca.log(`follow: couldn't read the focused pane (${focused.error})`);
+    let agent = "agent" in focused ? focused.agent : null;
+    if (!agent) {
+      const listed = (await orca.host.call("agents.list", { workspaceId: ctx.workspaceId }).catch(() => ({ agents: [] })))?.agents ?? [];
+      if ("pane" in focused && focused.pane)
+        return out({ ...base, pane: focused.pane, note: listed.length ? undefined : `No agent is running in ${ctx.displayName}.` });
+      const pick3 = pickFollow(listed.map((a) => ({ ...a, sessionId: a.sessionId ?? `t:${a.terminalId}` })), input?.pinned ?? null);
+      if (!pick3)
+        return out({ ...base, note: `No agents are running in ${ctx.displayName ?? "the focused workspace"}. Start one there and this panel will switch to it.` });
+      agent = { agent: pick3.agent, title: pick3.title, sessionId: String(pick3.sessionId).startsWith("t:") ? null : pick3.sessionId, state: pick3.state };
+    }
+    const who = agent.title || agent.agent || "This agent";
+    if (hostId === "local") {
+      const paneKey = focused.pane?.paneKey;
+      const sessionId = agent.sessionId ?? (paneKey ? input?.paneSessions?.[paneKey] : undefined) ?? null;
+      const found = locate({ agent: agent.agent, sessionId, cwd: path, lastText: agent.lastAssistantMessage });
+      if (!found)
+        return out({ ...base, agent, note: `${who} hasn't written a transcript atrace can read yet.` });
+      return out({ ...base, agent, session: { agent: found.agent, id: found.id }, how: found.how });
+    }
+    if (!agent.orcaSessionId && "error" in focused && /no agent commands|incompatible/i.test(focused.error))
+      return out({ ...base, agent, note: `${who} runs on a machine whose Orca is too old to share agent transcripts. Updating Orca there makes it work.` });
+    if (!agent.orcaSessionId)
+      return out({ ...base, agent, note: hostId === "unreachable" ? `${who} runs over SSH, where Orca doesn't share agent transcripts with plugins or its CLI yet.` : `${who} runs on another machine and hasn't reported to Orca yet.` });
+    return out({ ...base, agent, session: { agent: "remote", id: remoteId(hostId, agent.orcaSessionId) }, how: "remote" });
   });
   orca.panels.handle("runtime.info", guard(() => ({ node: process.version, platform: process.platform })));
 }
