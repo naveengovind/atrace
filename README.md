@@ -16,6 +16,7 @@ atrace --dump <id>      span tree as text       atrace --json <id>       span tr
 
 ```
 bun install -g github:naveengovind/atrace
+atrace update        # later: move to the latest version (atrace update --check only looks)
 ```
 
 Needs [Bun](https://bun.sh) (it runs the TypeScript directly). To read agents on another machine, install
