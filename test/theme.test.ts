@@ -1,6 +1,13 @@
 /** The terminal-derived palette stays readable on any background the terminal reports. */
 import { expect, test } from "bun:test"
-import { applyPalette, SYN, T, TYPE } from "../src/ui/theme"
+import { applyPalette, isSolidBackground, SYN, T, TYPE, useTransparentBackground } from "../src/ui/theme"
+
+test("solid dark background by default", () => {
+  expect(isSolidBackground()).toBe(true)
+  expect(T.bg).toBe("#09090b")
+  useTransparentBackground() // the rest: --transparent, colors from the terminal
+  expect(T.bg).toBe("transparent")
+})
 
 const hex = (c: string) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)) as [number, number, number]
 const lum = (c: string) => {

@@ -106,7 +106,7 @@ block characters otherwise. `i` cycles auto / blocks / kitty, `p` opens the imag
 `↑↓/jk` move · `⏎/space` fold · `←→/hl` collapse/expand · `t` Tree ⇄ Timeline · `v` Preview ⇄ JSON ·
 `e`/`E` expand turn/all · `c` collapse · `z`/`x` zoom in/out · `/` search (names, inputs, outputs,
 thinking), `n`/`N` · `tab` focus detail · `o` full-screen detail · `s` stats · `f` follow live ·
-`H` all hooks · `d` row lines (turns and model calls use up to 3, 2 or 1) · `esc` back. Colors come from your terminal: it asks for the terminal's foreground, background and ANSI palette at start (and again when the terminal switches light/dark), so text uses your text color, greys and tints are mixed from your background, and accents use your theme's colors. `--solid-bg` (or `ATRACE_BG=solid`) paints a fixed dark background instead. The mouse works for clicking (rows, Tree/Timeline, sidebar) and scrolling.
+`H` all hooks · `d` row lines (turns and model calls use up to 3, 2 or 1) · `esc` back. It paints its own dark background. `--transparent` (or `ATRACE_BG=transparent`) uses your terminal's instead, with colors taken from the terminal: it asks for the terminal's foreground, background and ANSI palette at start (and again when the terminal switches light/dark), so text uses your text color, greys and tints are mixed from your background, and accents use your theme's colors. The mouse works for clicking (rows, Tree/Timeline, sidebar) and scrolling.
 
 ## Development
 

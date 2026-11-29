@@ -39,7 +39,7 @@ const FALLBACK = {
 const ANSI_INDEX = { red: 1, green: 2, yellow: 3, blue: 4, magenta: 5, cyan: 6 } as const
 type Accent = keyof typeof ANSI_INDEX
 
-/** Theme colors (mutable: filled in by applyPalette). `bg` stays "transparent" unless --solid-bg. */
+/** Theme colors (mutable: filled in by applyPalette). `bg` is "transparent" with --transparent. */
 export const T = {
   bg: "transparent", panel: "transparent",
   text: "", bright: "", muted: "", faint: "", ghost: "",
@@ -84,12 +84,13 @@ export function onThemeChange(fn: () => void): () => void {
   return () => listeners.delete(fn)
 }
 
-let solid = false
+/** Default: atrace's own dark background and palette. --transparent switches to the terminal's. */
+let solid = true
 export const isSolidBackground = () => solid
-/** Paint a dark background of atrace's own instead of leaving the terminal's. */
-export function useSolidBackground() {
-  solid = true
-  applyPalette(null, "dark")
+/** Leave the terminal's background and derive colors from the terminal (--transparent). */
+export function useTransparentBackground() {
+  solid = false
+  applyPalette(null)
 }
 
 /**
@@ -153,6 +154,6 @@ export function applyPalette(colors: TerminalColorsLike | null, mode?: "dark" | 
   for (const fn of listeners) fn()
 }
 
-applyPalette(null) // usable before the terminal answers (tests, snapshots)
+applyPalette(null) // the default dark palette; usable before the terminal answers (tests, snapshots)
 
 export const KIND_ICON: Record<string, string> = { turn: "◆", llm: "●", server: "◇", tool: "▸", agent: "◎", hook: "⚑", event: "·", session: "■" }
