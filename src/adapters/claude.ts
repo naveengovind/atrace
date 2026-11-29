@@ -108,8 +108,21 @@ class ClaudeTranscript {
     }
   }
 
+  /** the newest code-mode REPL call: tool calls its scripts make are replayed into the transcript after it */
+  private lastRepl: string | null = null
+
   private assistant(d: any, ts: number | null) {
     const msg = d.message ?? {}
+    const content0 = typeof msg.content === "string" ? [] : (msg.content ?? [])
+    // A code-mode script's own tool calls, replayed as "<synthetic>" virtual messages (tool ids repl_…):
+    // not model calls. File each call under the REPL step that ran it.
+    const replayed = msg.model === "<synthetic>" && (d.isVirtual || content0.some((b: any) => b?.type === "tool_use" && String(b.id).startsWith("repl_")))
+    if (replayed && this.lastRepl) {
+      for (const blk of content0)
+        if (blk?.type === "tool_use")
+          this.b.toolCall(blk.id ?? this.b.nextId("tool"), ts, blk.name ?? "tool", blk.input, { parentToolId: this.lastRepl, attrs: { ranBy: "REPL" } })
+      return
+    }
     const id = msg.id ?? d.uuid ?? this.b.nextId("msg")
     const req = d.requestRef ? this.apiReq.get(d.requestRef) : undefined
     const content = typeof msg.content === "string" ? [{ type: "text", text: msg.content }] : (msg.content ?? [])
@@ -132,7 +145,10 @@ class ClaudeTranscript {
       if (t === "thinking") this.b.llm(id, ts, { thinking: blk.thinking || "" })
       else if (t === "redacted_thinking") this.b.llm(id, ts, { thinking: "[redacted thinking]" })
       else if (t === "text") this.b.llm(id, ts, { text: blk.text || "" })
-      else if (t === "tool_use") this.b.toolCall(blk.id ?? this.b.nextId("tool"), ts, blk.name ?? "tool", blk.input, { llmId: id })
+      else if (t === "tool_use") {
+        this.b.toolCall(blk.id ?? this.b.nextId("tool"), ts, blk.name ?? "tool", blk.input, { llmId: id })
+        if (blk.name === "REPL") this.lastRepl = blk.id
+      }
       else if (t === "server_tool_use")
         this.b.toolCall(blk.id ?? this.b.nextId("srv"), ts, blk.name ?? "server_tool", blk.input, { llmId: id, server: true })
       else if (typeof t === "string" && t.endsWith("_tool_result")) this.serverResult(blk, ts)
@@ -165,11 +181,15 @@ class ClaudeTranscript {
         if (tur && typeof tur === "object" && !Array.isArray(tur) && results.length === 1)
           for (const [k, v] of Object.entries(tur))
             if (typeof v === "number" || typeof v === "boolean" || (typeof v === "string" && v.length < 300)) meta[k] = v
+        // replayed REPL calls leave `content` empty and keep the output in toolUseResult
+        const out = contentText(r.content) || (results.length === 1 ? resultText(tur) : "")
         const sp = this.b.toolResult(r.tool_use_id, ts, {
-          output: contentText(r.content), error: r.is_error ? (typeof tur === "string" ? tur : true) : false, meta,
+          output: out, error: r.is_error ? (typeof tur === "string" ? tur : true) : false, meta,
           images: extractImages(r.content),
         })
         if (sp && meta.agentId) sp.attrs.agentId = meta.agentId
+        // a REPL script's calls are replayed after the fact: their timestamps are the replay, not the run
+        if (sp?.attrs.ranBy === "REPL") (sp.start = null), (sp.end = null), (sp.attrs.timing = "not recorded (replayed from a REPL script)")
         // recorded edit hunks (real line numbers); the full original file is not kept
         if (sp && results.length === 1 && Array.isArray(tur?.structuredPatch) && tur.structuredPatch.length)
           sp.attrs.patch = tur.structuredPatch.slice(0, 50)
@@ -306,6 +326,22 @@ function peekTitle(path: string): { title: string; cwd: string } {
     }
   } catch {}
   return { title: custom ?? ai ?? (first || "(untitled)"), cwd }
+}
+
+/** A tool's output from Claude Code's structured toolUseResult (stdout/stderr, a file read, text). */
+function resultText(tur: any): string {
+  if (tur == null) return ""
+  if (typeof tur === "string") return tur
+  if (typeof tur !== "object") return String(tur)
+  if (typeof tur.stdout === "string" || typeof tur.stderr === "string") return [tur.stdout, tur.stderr].filter((x) => x && String(x).trim()).join("\n")
+  if (typeof tur.file?.content === "string") return tur.file.content
+  if (typeof tur.content === "string") return tur.content
+  if (Array.isArray(tur.content)) return contentText(tur.content)
+  try {
+    return JSON.stringify(tur, null, 2).slice(0, 20000)
+  } catch {
+    return ""
+  }
 }
 
 export const claude: Adapter = {

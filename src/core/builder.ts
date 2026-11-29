@@ -29,6 +29,8 @@ export interface LlmUpdate {
 
 export interface ToolCallOpts {
   llmId?: string
+  /** run by another tool call (a code-mode script): nests under that call's span */
+  parentToolId?: string
   server?: boolean // executed inside the model call (web search, advisor…), nests under the LLM span
   attrs?: Record<string, any>
   label?: string
@@ -238,7 +240,9 @@ export class TraceBuilder {
     sp.attrs = { tool: name, input, llm: o.llmId, ...o.attrs }
     const llm = o.llmId ? this.llms.get(o.llmId) : undefined
     if (llm && !o.server) llm.attrs.calls.push(name) // server tools run inside the model call
-    if (o.server && llm) llm.add(sp)
+    const parentTool = o.parentToolId ? this.tools.get(o.parentToolId) : undefined
+    if (parentTool) parentTool.add(sp)
+    else if (o.server && llm) llm.add(sp)
     else this.container(ts).add(sp)
     this.tools.set(id, sp)
     return sp
