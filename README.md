@@ -30,6 +30,7 @@ it there and run it in that machine's terminal: transcripts are read where they 
 | Codex | `~/.codex` rollouts (`.jsonl`/`.zst`) + `state_5.sqlite` | inferred from inputs | exact on 0.147+ | ✓ | ✓ (thread spawn) |
 | OpenCode | `opencode.db` (v2 + legacy tables) | exact | exact | ✓ | ✓ (child sessions) |
 | Cursor CLI | `~/.cursor/chats/*/*/store.db` (protobuf blobs) | inferred from steps | exact on newer builds | — | ✓ (Task) |
+| Grok Build | `~/.grok/agent-host/sessions/*/session.sqlite` (Cursor's agent format; `GROK_HOME`) | inferred from steps, matched to Grok's per-turn call count | exact | per turn | ✓ (child sessions) |
 | Antigravity CLI | `~/.gemini/antigravity-cli/conversations/*.db` | exact | exact | ✓ | schema only |
 | Gemini CLI | `~/.gemini/tmp/*/chats/*.json` | inferred | not recorded | ✓ (lower bound) | — |
 | Pi | `~/.pi/agent/sessions/**.jsonl` (active branch) | exact | start inferred | ✓ | — |

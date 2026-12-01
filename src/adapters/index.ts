@@ -8,8 +8,9 @@ import { droid } from "./droid"
 import { goose } from "./goose"
 import { gemini } from "./gemini"
 import { pi } from "./pi"
+import { grok } from "./grok"
 
-export const ADAPTERS: Adapter[] = [claude, codex, opencode, cursor, antigravity, gemini, pi, droid, goose]
+export const ADAPTERS: Adapter[] = [claude, codex, opencode, cursor, grok, antigravity, gemini, pi, droid, goose]
 
 export function adapterFor(id: AgentId): Adapter {
   const a = ADAPTERS.find((x) => x.id === id)

@@ -1,7 +1,7 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs"
 import type { Span } from "./span"
 
-export type AgentId = "claude" | "codex" | "opencode" | "cursor" | "gemini" | "antigravity" | "pi" | "droid" | "goose"
+export type AgentId = "claude" | "codex" | "opencode" | "cursor" | "gemini" | "antigravity" | "pi" | "droid" | "goose" | "grok"
 
 /** Cheap listing entry, produced without parsing the whole session. */
 export interface SessionRef {

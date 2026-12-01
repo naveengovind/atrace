@@ -53,18 +53,74 @@ function strings(fs: PbField[] | null, depth = 0): string[] {
   return out
 }
 
-function build(storePath: string, ref: SessionRef, flat: boolean, depth = 0): { root: Span; meta: any } {
+/**
+ * Where one agent's conversation is stored. Cursor's agent keeps content-addressed blobs and a root
+ * blob; Cursor CLI and Grok Build (built on the same agent) only differ in the files around them.
+ */
+export interface AgentStore {
+  meta: { latestRootBlobId?: string; agentId?: string; name?: string; lastUsedModel?: string }
+  blob(id: string): Uint8Array | undefined
+  /** a subagent's store, by the agent id a Task call names */
+  child(agentId: string): AgentStore | null
+  /** subagents whose Task call didn't name them: stores pointing back at this agent */
+  orphans(): { id: string; title?: string; typeName?: string; toolCallId?: string; store(): AgentStore }[]
+  close(): void
+}
+
+export interface StoreBuild {
+  root: Span
+  meta: any
+  /** model call spans per turn, in order (for formats that record tokens per turn) */
+  turnLlms: Span[][]
+}
+
+/** Cursor CLI: store.db = meta(key,value) + blobs(id,data); subagents are sibling agent folders. */
+function cursorStore(storePath: string): AgentStore {
   const db = openReadonly(storePath)
-  try {
-    const meta = decodeMeta(db)
-    const blob = (id: string): Uint8Array | undefined => (db.query("select data from blobs where id = ?").get(id) as any)?.data
+  const meta = decodeMeta(db)
+  const dir = dirname(dirname(storePath))
+  return {
+    meta,
+    blob: (id) => (db.query("select data from blobs where id = ?").get(id) as any)?.data,
+    child: (agentId) => {
+      const p = join(dir, agentId, "store.db")
+      return existsSync(p) ? cursorStore(p) : null
+    },
+    orphans: () => {
+      const out: ReturnType<AgentStore["orphans"]> = []
+      if (!meta.agentId) return out
+      for (const kid of readdirSync(dir)) {
+        if (kid === meta.agentId) continue
+        const km = safeJson((() => { try { return readFileSync(join(dir, kid, "meta.json"), "utf8") } catch { return "" } })())
+        const ks = join(dir, kid, "store.db")
+        if (!km?.isSubagent || !existsSync(ks)) continue
+        let info: any
+        try {
+          const kdb = openReadonly(ks)
+          try { info = decodeMeta(kdb).subagentInfo } finally { kdb.close() }
+        } catch { continue }
+        if (info?.parentAgentId !== meta.agentId) continue
+        out.push({ id: kid, title: km.title, typeName: info.typeName, toolCallId: info.toolCallId, store: () => cursorStore(ks) })
+      }
+      return out
+    },
+    close: () => db.close(),
+  }
+}
+
+/** Rebuild a conversation from a Cursor-agent store. `product` names the CLI in notes ("Cursor CLI", "Grok Build"). */
+export function buildFromStore(store: AgentStore, ref: SessionRef, flat: boolean, product: string, depth = 0): StoreBuild {
+  {
+    const meta = store.meta
+    const blob = store.blob
+    const turnLlms: Span[][] = []
     const refBlob = (v: any) => (v instanceof Uint8Array && v.length === 32 ? blob(hex(v)) : undefined)
     const b = new TraceBuilder(`${flat ? "agent" : "session"}:${meta.agentId ?? ref.id}`, meta.name ?? ref.title, flat)
     const notes: string[] = []
     const rootFs = pbTry(meta.latestRootBlobId ? blob(meta.latestRootBlobId) : undefined)
     if (!rootFs) {
       notes.push("root blob missing; nothing to show")
-      return { root: b.root, meta: { title: ref.title, notes } }
+      return { root: b.root, meta: { title: ref.title, notes }, turnLlms }
     }
     // JSON model messages → tool names/args/results and model name by tool-call id
     const tools = new Map<string, JsonTool>()
@@ -103,12 +159,15 @@ function build(storePath: string, ref: SessionRef, flat: boolean, depth = 0): { 
       const userStart = ms(pbNum(um, 25))
       const text = (pbStr(um, 1) ?? "").replace(/<\/?user_query>/g, "").trim()
       b.prompt(userStart, text || "(prompt)", { forceNewTurn: true, id: pbStr(agentTurn, 3) })
+      const llmsHere: Span[] = []
+      turnLlms.push(llmsHere)
       let lastInput = userStart
       let cur = null as Span | null
       let prevWasTool = false
       let toolsMaxEnd: number | null = null
       const newLlm = (start: number | null) => {
         cur = b.llm(`${b.root.id}:llm:${++llmN}`, start, { start: start ?? undefined, model })
+        llmsHere.push(cur)
         if (start == null) cur.start = null
         cur.attrs.timing = "inferred"
         return cur
@@ -161,17 +220,19 @@ function build(storePath: string, ref: SessionRef, flat: boolean, depth = 0): { 
           if (e != null) toolsMaxEnd = Math.max(toolsMaxEnd ?? e, e)
           if (kind === "Task") {
             const childId = pbStr(pbTry(pbBytes(resultPb, 1)), 2)
-            const childStore = childId ? join(dirname(dirname(storePath)), childId, "store.db") : null
             if (childId) linkedKids.add(childId)
-            if (childStore && existsSync(childStore) && depth < 4) {
+            const childStore = childId && depth < 4 ? store.child(childId) : null
+            if (childStore) {
               try {
-                const child = build(childStore, ref, true, depth + 1)
+                const child = buildFromStore(childStore, ref, true, product, depth + 1)
                 const taskArgs = pbTry(pbBytes(inner, 1))
                 child.root.start = child.root.subtreeStart()
                 child.root.end = child.root.subtreeEnd()
                 child.root.attrs.agentType = pbStr(taskArgs, 3) ?? "subagent"
                 linkChild(sp, child.root, `${pbStr(taskArgs, 3) ?? "subagent"} · ${oneLine(pbStr(taskArgs, 1) ?? childId!, 60)}`)
-              } catch {}
+              } catch {} finally {
+                childStore.close()
+              }
             }
           }
           prevWasTool = true
@@ -179,36 +240,35 @@ function build(storePath: string, ref: SessionRef, flat: boolean, depth = 0): { 
       }
       b.turnEnd(toolsMaxEnd ?? b.lastTs)
     }
-    // subagents whose Task result didn't name them: find sibling stores that point back at this agent
-    if (meta.agentId && depth < 4) {
-      const dir = dirname(dirname(storePath))
-      for (const kid of readdirSync(dir)) {
-        if (kid === meta.agentId || linkedKids.has(kid)) continue
-        const km = safeJson((() => { try { return readFileSync(join(dir, kid, "meta.json"), "utf8") } catch { return "" } })())
-        const ks = join(dir, kid, "store.db")
-        if (!km?.isSubagent || !existsSync(ks)) continue
-        let info: any
+    // subagents whose Task result didn't name them: stores that point back at this agent
+    if (depth < 4)
+      for (const o of store.orphans()) {
+        if (linkedKids.has(o.id)) continue
+        const ks = o.store()
         try {
-          const kdb = openReadonly(ks)
-          try { info = decodeMeta(kdb).subagentInfo } finally { kdb.close() }
-        } catch { continue }
-        if (info?.parentAgentId !== meta.agentId) continue
-        try {
-          const child = build(ks, ref, true, depth + 1)
+          const child = buildFromStore(ks, ref, true, product, depth + 1)
           child.root.start = child.root.subtreeStart()
           child.root.end = child.root.subtreeEnd()
-          child.root.attrs.agentType = info.typeName ?? "subagent"
-          const host = (info.toolCallId && b.tools.get(info.toolCallId)) || b.root
-          linkChild(host, child.root, `${info.typeName ?? "subagent"} · ${oneLine(km.title ?? kid, 60)}`)
-        } catch {}
+          child.root.attrs.agentType = o.typeName ?? "subagent"
+          const host = (o.toolCallId && b.tools.get(o.toolCallId)) || b.root
+          linkChild(host, child.root, `${o.typeName ?? "subagent"} · ${oneLine(o.title ?? o.id, 60)}`)
+        } catch {} finally {
+          ks.close()
+        }
       }
-    }
-    if (!anyTiming && turns.length) notes.push("this Cursor build recorded no per-step timestamps: structure only, no timeline")
-    else notes.push("LLM call boundaries are inferred from step order; Cursor does not record per-call tokens")
+    if (!anyTiming && turns.length) notes.push(`this ${product} build recorded no per-step timestamps: structure only, no timeline`)
+    else notes.push(`LLM call boundaries are inferred from step order; ${product} does not record per-call tokens`)
     if (pbNum(rootFs, 37)) notes.push("conversation was compacted")
-    return { root: b.root, meta: { title: meta.name && meta.name !== "New Agent" ? meta.name : ref.title, cwd: ref.cwd, model, version: "Cursor CLI", notes } }
+    return { root: b.root, meta: { title: meta.name && meta.name !== "New Agent" ? meta.name : ref.title, cwd: ref.cwd, model, version: product, notes }, turnLlms }
+  }
+}
+
+function build(storePath: string, ref: SessionRef, flat: boolean) {
+  const store = cursorStore(storePath)
+  try {
+    return buildFromStore(store, ref, flat, "Cursor CLI")
   } finally {
-    db.close()
+    store.close()
   }
 }
 
